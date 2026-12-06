@@ -12,6 +12,7 @@ import { getPasskeyConfig } from '../cloud-functions/api/_passkey.js'
 import { importLegacyBundle } from '../cloud-functions/api/_legacyMigration.js'
 import { onRequest as auth } from '../cloud-functions/api/auth.js'
 import { onRequest as counter } from '../cloud-functions/api/counter.js'
+import { onRequest as init } from '../cloud-functions/api/init.js'
 import { onRequest as oidcLogin } from '../cloud-functions/api/oidc/login.js'
 import { onRequest as oidcCallback } from '../cloud-functions/api/oidc/callback.js'
 import { onRequest as passkey } from '../cloud-functions/api/passkey.js'
@@ -360,6 +361,160 @@ test('concurrent increment requests serialize without losing accepted counts', a
   assert.ok(responses.every((result) => result.code === 0))
   assert.equal(records.get(blob.COUNTERS_DOC_KEY).items.page.time, 12)
   assert.deepEqual(responses.map((result) => result.data.time).sort((a, b) => a - b), Array.from({ length: 12 }, (_, i) => i + 1))
+})
+
+function simulateMissingReads(targetKey, count) {
+  const read = Store.prototype.get
+  return mock.method(Store.prototype, 'get', async function (key, options) {
+    if (key === targetKey && count > 0) {
+      count--
+      return null
+    }
+    return read.call(this, key, options)
+  })
+}
+
+function simulateMissingCounterReads(count) {
+  return simulateMissingReads(blob.COUNTERS_DOC_KEY, count)
+}
+
+test('a fresh installation initializes and conditionally creates the first counter with its increment', async () => {
+  env = {}
+  const token = randomUUID()
+  const initialized = await call(init, { token })
+  assert.equal(initialized.code, 0)
+  assert.equal(records.has(blob.COUNTERS_DOC_KEY), false)
+
+  const firstVisit = await call(counter, { action: 'inc', target: 'site-pv' })
+  assert.equal(firstVisit.code, 0)
+  assert.equal(firstVisit.data.time, 1)
+  const docWrites = Store.prototype.setJSON.mock.calls.filter(({ arguments: [key] }) => key === blob.COUNTERS_DOC_KEY)
+  assert.equal(docWrites.length, 1)
+  const [, document, options] = docWrites[0].arguments
+  assert.equal(options?.onlyIfNew, true)
+  assert.equal(document.items['site-pv'].time, 1)
+  assert.equal(document.daily[blob.formatStatsDayKey(document.updatedAt)].sitePv, 1)
+  const summary = await call(counter, { action: 'summary' }, { Authorization: `Bearer ${token}` })
+  assert.equal(summary.code, 0)
+  assert.equal(summary.data.sitePv, 1)
+})
+
+test('a transient missing counter read preserves existing counters and daily history', async () => {
+  const previousDay = blob.formatStatsDayKey(Date.now() - 86400000)
+  const previousBucket = { sitePv: 3, siteUv: 1, pageViews: 2 }
+  const other = { target: 'other', time: 2, created_at: 1, updated_at: 2 }
+  records.set(blob.COUNTERS_DOC_KEY, {
+    items: { 'site-pv': { target: 'site-pv', time: 40, created_at: 1, updated_at: 2 }, other },
+    daily: { [previousDay]: previousBucket }, version: '2.1'
+  })
+  const read = simulateMissingCounterReads(1)
+  const result = await call(counter, { action: 'batch_inc', requests: [{ target: 'site-pv' }] })
+  assert.equal(result.code, 0)
+  assert.deepEqual(result.data, [{ target: 'site-pv', time: 41 }])
+  const docReads = read.mock.calls.filter(({ arguments: [key] }) => key === blob.COUNTERS_DOC_KEY)
+  assert.deepEqual(docReads.map(({ arguments: [, options] }) => options.consistency), ['strong', 'strong'])
+  const saved = records.get(blob.COUNTERS_DOC_KEY)
+  assert.equal(saved.items['site-pv'].time, 41)
+  assert.equal(saved.items['site-pv'].created_at, 1)
+  assert.deepEqual(saved.items.other, other)
+  assert.deepEqual(saved.daily, {
+    [previousDay]: previousBucket,
+    [blob.formatStatsDayKey(saved.updatedAt)]: { sitePv: 1, siteUv: 0, pageViews: 0 }
+  })
+})
+
+test('persistent missing counter reads reject the write and allow a later increment', async () => {
+  const original = { items: { page: 40 }, version: '2.1' }
+  records.set(blob.COUNTERS_DOC_KEY, structuredClone(original))
+  const read = simulateMissingCounterReads(Infinity)
+  const increment = { action: 'inc', target: 'page' }
+  assert.equal((await call(counter, increment)).code, 1000)
+  assert.deepEqual(records.get(blob.COUNTERS_DOC_KEY), original)
+  assert.equal(read.mock.calls.filter(({ arguments: [key] }) => key === blob.COUNTERS_DOC_KEY).length, 2)
+  const docWrites = Store.prototype.setJSON.mock.calls.filter(({ arguments: [key] }) => key === blob.COUNTERS_DOC_KEY)
+  assert.deepEqual(docWrites.map(({ arguments: [, , options] }) => options?.onlyIfNew), [true])
+  read.mock.restore()
+  const retry = await call(counter, increment)
+  assert.equal(retry.code, 0)
+  assert.equal(retry.data.time, 41)
+})
+
+test('missing state or user reads never reset existing token, OIDC, Passkey or counters', async () => {
+  env = {}
+  const ownerToken = randomUUID()
+  const f = fixture()
+  seedCredential(f)
+  const originalState = {
+    token: ownerToken,
+    allowedDomains: [origin],
+    oidc: { issuer: 'https://issuer.example', sub: 'owner', boundAt: 10 },
+    initializedAt: 10,
+    updatedAt: 10,
+    version: '2.0'
+  }
+  records.set(blob.SYSTEM_STATE_KEY, structuredClone(originalState))
+  records.set(blob.COUNTERS_DOC_KEY, { items: { page: { target: 'page', time: 99, created_at: 1, updated_at: 1 } }, version: '2.1' })
+
+  // 1. Transient missing read before unauthenticated init or legacy migration must not bypass lock check
+  let stateRead = simulateMissingReads(blob.SYSTEM_STATE_KEY, 1)
+  assert.equal((await call(init, { token: 'attacker-token' })).code, 1000)
+  stateRead.mock.restore()
+  stateRead = simulateMissingReads(blob.SYSTEM_STATE_KEY, 1)
+  assert.equal((await call(init, {
+    action: 'migrate_from_legacy',
+    token: 'attacker-token',
+    legacyBundle: { counters: {}, system: { token: 'attacker-token' }, passkey: {} }
+  })).code, 1000)
+  stateRead.mock.restore()
+  assert.deepEqual(records.get(blob.SYSTEM_STATE_KEY), originalState)
+  assert.deepEqual(records.get(blob.passkeyUserKey(f.userId)).credentialIds, [f.id])
+  assert.equal(records.get(blob.COUNTERS_DOC_KEY).items.page.time, 99)
+
+  // 2. Transient missing read inside updateSystemState recovers and preserves token/OIDC
+  env = { ADMIN_TOKEN: ownerToken }
+  stateRead = simulateMissingReads(blob.SYSTEM_STATE_KEY, 2)
+  assert.equal((await call(counter, { action: 'set_config', allowedDomains: ['https://allowed.example'] }, adminHeaders())).code, 0)
+  stateRead.mock.restore()
+  assert.equal(records.get(blob.SYSTEM_STATE_KEY).token, ownerToken)
+  assert.deepEqual(records.get(blob.SYSTEM_STATE_KEY).oidc, originalState.oidc)
+  assert.deepEqual(records.get(blob.SYSTEM_STATE_KEY).allowedDomains, ['https://allowed.example'])
+
+  // 3. Persistent missing state reads reject conditional create instead of overwriting state
+  const currentSnapshot = structuredClone(records.get(blob.SYSTEM_STATE_KEY))
+  stateRead = simulateMissingReads(blob.SYSTEM_STATE_KEY, Infinity)
+  assert.equal((await call(counter, { action: 'set_config', allowedDomains: [] }, adminHeaders())).code, 1000)
+  stateRead.mock.restore()
+  assert.deepEqual(records.get(blob.SYSTEM_STATE_KEY), currentSnapshot)
+
+  // 4. Missing Passkey user reads never clear existing credentialIds during registration ceremony start
+  const userKey = blob.passkeyUserKey(f.userId)
+  let userRead = simulateMissingReads(userKey, 1)
+  assert.equal((await call(passkey, { action: 'generateRegistrationOptions', data: { username: 'admin', token: ownerToken } })).code, 0)
+  userRead.mock.restore()
+  assert.deepEqual(records.get(userKey).credentialIds, [f.id])
+  userRead = simulateMissingReads(userKey, Infinity)
+  assert.equal((await call(passkey, { action: 'generateRegistrationOptions', data: { username: 'admin', token: ownerToken } })).code, 1000)
+  userRead.mock.restore()
+  assert.deepEqual(records.get(userKey).credentialIds, [f.id])
+})
+
+test('import_all restores backup even if existing counters document misses reads or is corrupted', async () => {
+  records.set(blob.COUNTERS_DOC_KEY, { items: { old: { target: 'old', time: 5 } }, version: '2.1' })
+  const missingReads = simulateMissingCounterReads(Infinity)
+  const restored = await call(counter, { action: 'import_all', data: { counters: { recovered: 88 } } }, adminHeaders())
+  assert.equal(restored.code, 0)
+  assert.equal(restored.data.imported, 1)
+  assert.equal(records.get(blob.COUNTERS_DOC_KEY).items.recovered.time, 88)
+  missingReads.mock.restore()
+
+  const brokenRead = mock.method(Store.prototype, 'get', async function (key) {
+    if (key === blob.COUNTERS_DOC_KEY) throw new SyntaxError('Unexpected end of JSON input')
+    return structuredClone(records.get(key) ?? null)
+  })
+  const repaired = await call(counter, { action: 'import_all', data: { counters: { clean: 12 } } }, adminHeaders())
+  assert.equal(repaired.code, 0)
+  assert.equal(records.get(blob.COUNTERS_DOC_KEY).items.clean.time, 12)
+  brokenRead.mock.restore()
 })
 
 test('successful import replaces counters, preserves timestamps and updates allowed domains', async () => {
