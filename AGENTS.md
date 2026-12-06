@@ -84,17 +84,20 @@
 ├── src/                        # 前端管理后台（Vue 3 + Vite）
 │   ├── components/
 │   │   ├── common/
+│   │   │   ├── BaseSelect.vue          # 轻量自定义下拉选择器（键盘导航与主题自适应）
 │   │   │   ├── ConfirmModal.vue        # 通用确认弹窗
+│   │   │   ├── CounterLoader.vue       # 计数滚轮循环加载动画
 │   │   │   └── ThemeSwitcher.vue       # 亮色 / 系统 / 暗色三段式切换
 │   │   ├── dashboard/
-│   │   │   ├── AnalyticsOverview.vue   # 累计指标、热门页面与最近活跃
-│   │   │   ├── CounterList.vue         # 计数器列表
-│   │   │   ├── DataBackup.vue          # 数据备份与恢复（含旧 KV 迁移入口）
+│   │   │   ├── AnalyticsOverview.vue   # 统计概览、近 14 天趋势、热门页面与目录分布
+│   │   │   ├── ChallengeMaintenance.vue# 过期 Passkey Challenge 手动分批回收面板
+│   │   │   ├── CounterList.vue         # 计数器列表（联动筛选 / 批量删除 / 响应式卡片）
+│   │   │   ├── DataBackup.vue          # JSON 备份恢复、CSV 报表导出与旧 KV 迁移入口
 │   │   │   ├── DomainConfig.vue        # 域名白名单配置
 │   │   │   ├── OidcManager.vue         # OIDC 绑定管理
 │   │   │   ├── PasskeyManager.vue      # Passkey 管理
-│   │   │   └── SingleCounterManager.vue# 单个计数器管理
-│   │   ├── Dashboard.vue       # 仪表盘主组件
+│   │   │   └── SingleCounterManager.vue# 单个计数器精确管理
+│   │   ├── Dashboard.vue       # 仪表盘主组件（数据看板 / 系统设置与维护分区）
 │   │   ├── Login.vue           # 登录组件（Token / Passkey / OIDC 渐进式）
 │   │   └── NotFound.vue        # 404
 │   ├── views/
@@ -263,7 +266,8 @@
 
 | 模式 | 推荐组合 |
 |---|---|
-| 卡片容器 | `bg-dark-800 border border-dark-700/50 rounded-2xl shadow-lg shadow-dark-900/20` |
+| 卡片容器 | `surface-card`（等价 `rounded-2xl border border-dark-700/80 bg-dark-800` + 顶部 1px 拟物内高光，无大范围模糊阴影） |
+| 二级内嵌容器 | `surface-subcard`（等价 `rounded-xl border border-dark-700/80 bg-dark-900/60` + 轻微内凹边缘） |
 | 顶栏（sticky） | `sticky top-0 z-40 bg-dark-800/80 backdrop-blur-xl border-b border-dark-700/50` |
 | 主操作按钮 | `button-primary` |
 | 次操作按钮 | `button-secondary` |
@@ -315,7 +319,7 @@
 - 子组件**不要**直接写 `localStorage.setItem('open_kounter_token', ...)`
 - 跨组件共享数据：优先 props / emit；多层共享用 `provide / inject`
 - **不引入 Pinia**
-- 仪表盘由 `CounterList` 的 `list + includeSummary: true` 请求向 `Dashboard` 上报概览与加载状态；`AnalyticsOverview` 仅消费 props 并发出刷新事件，不额外请求数据。
+- 仪表盘由 `CounterList` 的 `list + includeSummary: true` 请求向 `Dashboard` 上报概览与加载状态；`AnalyticsOverview` 仅消费 props 并发出刷新及筛选联动事件（状态筛选、目录前缀、目标定位），不额外请求数据。
 - 列表读取通过 `src/utils/latestRequest.js` 取消旧请求、校验序号并执行 15 秒超时；卸载组件必须取消请求。
 - 已保存 Token 的校验遇到网络、HTTP 服务错误或无效响应时必须保留本地 Token，保持未认证状态并提供重试；仅明确认证失效时清除 Token，禁止把网络失败视为退出登录。
 
@@ -480,7 +484,7 @@ export async function onRequest({ request, env }) {
 - 导入先校验全部计数与域名配置，再覆盖计数文档；禁止预先删除 `system/counters.json`。旧迁移不得使用缺失前缀清理 Store。多文档操作不保证事务。
 - 强一致：核心读路径优先使用强一致选项（参见 `_blobStore.js` 内的封装），禁止业务层自行降级到最终一致
 - 计数及来源白名单校验集中在 `_counterValidation.js`。计数读取、写入和导入统一校验 Target：非空、非纯空白字符串，长度不超过 2048，有效 Key 原样保留。通过自有属性访问和安全属性写入处理 `__proto__` 等合法字符串 Key，不依赖对象原型链。
-- `set` 与导入统一接受非负安全整数或纯数字字符串；递增检查溢出。`batch_inc` 最多 100 项，空批次返回 `[]` 且不持锁，全部项目校验通过后才获取锁；任何项目失败不得写入部分计数。
+- `set` 与导入统一接受非负安全整数或纯数字字符串；递增检查溢出。`batch_inc` 与 `batch_delete` 均最多 100 项，空批次不持锁，全部项目校验通过后才获取锁；任何项目失败不得写入部分变更。
 - `set_config` 与 `import_all` 使用相同白名单校验及规范化：HTTP(S) Origin、`*.example.com` 或 `*`；去空白、规范化并去重，拒绝凭证、非根路径、查询及 fragment。通配项仅按 hostname 的点边界匹配子域，不匹配根域或近似后缀域名。空白名单、`*` 和无 Origin 的兼容行为保留；来源白名单不替代鉴权或防刷。
 
 ### 8.5 Edge Function 适用范围
@@ -514,7 +518,7 @@ export async function onRequest({ request, env }) {
 
 | Key（由 `_blobStore.js` 工厂生成） | 字段 | 生命周期 / 兼容 |
 |---|---|---|
-| `system/counters.json` | `items[target]: { target, time, created_at, updated_at }`, `updatedAt`, `version` | 维持 `2.1`；不改变计数布局 |
+| `system/counters.json` | `items[target]: { target, time, created_at, updated_at }`, 可选 `daily[YYYY-MM-DD]: { sitePv, siteUv, pageViews }`, `updatedAt`, `version` | 维持 `2.1`；不改变 `items` 计数布局，`daily` 按 `Asia/Shanghai` 保留最近 30 天增量桶，缺失时默认 `{}` |
 | `system/maintenance/passkey-challenges.json` | `cursor: null \| { page: string, afterKey: string }`, `updatedAt` | `page` 为 SDK 原始分页游标，`afterKey` 为本页已处理的最后 Key；完成全扫后 `cursor: null` |
 | `passkey/users/<编码 id>.json` | `id`, `username`, `token`, `credentialIds`, `createdAt`, `updatedAt`；旧数据可含 `currentChallengeId` | 新流程不写 `currentChallengeId`；历史引用仅在消费/取消相同 ID 时清理，不用于限制并行流程 |
 | `passkey/credentials/<编码 id>.json` | `id`, `publicKey`, `publicKeyFormat`, `counter`, `transports`, `deviceType`, `backedUp`, `userId`, `webAuthnUserID`, `createdAt`, 可选 `lastUsedAt` | 新格式 `publicKeyFormat: "cose"`；旧格式无此标记，成功验签后转换 |
@@ -631,7 +635,8 @@ npm run build           # 构建必须通过，无新告警
 - [x] **Passkey 生命周期**：独立 Challenge、前端按本次 ID 尽力取消、签名计数器串行更新、受鉴权的分批回收接口及可通过专用密钥启用的 Makers 原生每日调度；消费回执保留。
 - [x] **CNB 按钮部署**：使用自有 Makers Token 与项目名（默认 `open-kounter`）手动触发生产部署，独立于维护者的推送流水线。
 - [x] **文档分层**：README 精简为项目入口，部署、网站接入、API、维护和开发细节拆分至 `docs/`，同步文档维护映射与导航。
-- [ ] **Phase 4**：继续抽离公共 UI 类（按钮 / 输入框已完成；卡片待完成），减少模板原子类长串
+- [x] **Phase 4**：抽离公共 UI 类（`.surface-card` / `.surface-subcard` / 按钮 / 输入框已完成），减少模板原子类长串
+- [x] **统计趋势与工作台升级**：支持近 30 天有界按日增量桶与 14 天趋势图、一级路径目录分布、概览与列表联动过滤、批量删除、防公式注入的 CSV 报表导出、移动端自适应卡片列表，以及「数据看板 / 系统设置与维护」双视图与过期 Challenge 手动回收面板。
 
 每个阶段完成后必须更新本节进度。
 

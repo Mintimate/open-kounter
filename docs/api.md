@@ -71,16 +71,27 @@
   ```
 - **限制**: `value` 遵循上述非负安全整数规则，与导入保持一致，不使用截断解析。
 
-### 2. 删除计数器
+### 2. 删除计数器（单个与批量）
 
-- **URL**: `POST /api/counter`
-- **Body**:
-  ```json
-  {
-    "action": "delete",
-    "target": "site-pv"
-  }
-  ```
+- **单个删除**:
+  - **URL**: `POST /api/counter`
+  - **Body**:
+    ```json
+    {
+      "action": "delete",
+      "target": "site-pv"
+    }
+    ```
+- **批量删除**:
+  - **URL**: `POST /api/counter`
+  - **Body**:
+    ```json
+    {
+      "action": "batch_delete",
+      "targets": ["/old-page-1/", "/old-page-2/"]
+    }
+    ```
+  - **限制**: `targets` 为数组，最多 100 项；自动去重，空数组返回 `{ "deleted": true, "deletedCount": 0, "targets": [] }` 且不持锁。任一 Target 非法时在持锁前拒绝整批请求，不发生部分删除。
 
 ### 3. 获取计数器列表
 
@@ -92,12 +103,16 @@
     "page": 1,
     "pageSize": 20,
     "query": "/posts/",
+    "filter": "pages",
+    "prefix": "/posts/",
     "sortBy": "count",
     "sortOrder": "desc"
   }
   ```
 - **可选参数**:
     - `query`: 按 Target Key 进行不区分大小写的包含匹配。
+    - `filter`: `all`（默认）/ `pages`（排除 `site-pv`、`site-uv`）/ `site`（仅 `site-pv`、`site-uv`）/ `active24h`（24 小时内有更新）/ `stale`（30 天未活跃）/ `zero`（计数值为 0）。
+    - `prefix`: 按一级目录前缀过滤页面计数器（如 `/posts/`、`/` 表示根首页、`__custom__` 表示不以 `/` 开头的自定义 Key）。
     - `sortBy`: `target` / `count` / `created_at` / `updated_at`，默认 `updated_at`。
     - `sortOrder`: `asc` / `desc`，默认 `desc`。
     - `includeSummary`: 布尔值，默认 `false`；为 `true` 时额外返回 `data.summary`，结构与 `summary` 接口一致，始终统计全部计数器。仪表盘列表与概览共用这次读取。
@@ -114,25 +129,34 @@
     "data": {
       "sitePv": 12000,
       "siteUv": 3500,
+      "totalPageViews": 11200,
+      "pvPerUv": 3.43,
       "totalCounters": 42,
       "pageCounters": 40,
+      "active24hCounters": 8,
+      "active7dCounters": 19,
+      "created7dCounters": 2,
       "staleCounters": 3,
       "zeroCounters": 1,
       "staleAfterDays": 30,
       "latestUpdatedAt": 1700000000000,
       "generatedAt": 1700000000000,
+      "today": { "date": "2026-12-06", "sitePv": 120, "siteUv": 45, "pageViews": 110 },
+      "last7d": { "sitePv": 860, "siteUv": 310, "pageViews": 790 },
+      "dailyTrend": [],
+      "pathGroups": [],
       "topPages": [],
       "recentlyActive": []
     }
   }
   ```
-- **说明**: 直接聚合现有累计计数器，不新增 Blob Schema；热门页面与最近活跃均排除 `site-pv` 和 `site-uv`，各返回最多 8 条。
+- **说明**: 兼容 `system/counters.json` 的 `2.1` 格式；递增请求（`inc` / `batch_inc`）按 `Asia/Shanghai` 日期维护最多最近 30 天的有界按日统计桶 `daily`，`dailyTrend` 返回最近 14 天序列，`pathGroups` 返回按一级路径聚合的前 6 个分组（含页面数与阅读占比），热门页面与最近活跃各返回最多 8 条（排除 `site-pv` 和 `site-uv`）。
 
 ### 5. 导出所有数据
 
 - **URL**: `POST /api/counter`
 - **Body**: `{ "action": "export_all" }`
-- **响应**: 包含所有计数器数据和配置的 JSON 对象。
+- **响应**: 包含所有计数器数据（`counters`）、按日趋势桶（`daily`）和域名白名单配置（`allowedDomains`）的 JSON 对象。管理后台同时支持基于该响应在浏览器端导出 UTF-8 CSV 报表。
 
 ### 6. 导入数据
 
@@ -150,12 +174,15 @@
           "updated_at": 1700086400000
         }
       },
+      "daily": {
+        "2026-12-06": { "sitePv": 120, "siteUv": 45, "pageViews": 110 }
+      },
       "allowedDomains": ["https://blog.example.com"]
     }
   }
   ```
 
-**导入校验**：`data.counters` 必须为对象（允许 `{}` 清空）；Key 与计数值遵循上述共同规则，记录形式使用 `time`，可选时间戳 `created_at` / `updated_at` 为非负安全整数。可选 `allowedDomains` 与白名单配置接口使用相同校验及规范化。先完整校验，再在锁内覆盖，写入失败不会因为预先删除而丢失旧计数。计数与域名配置属于两个文档，不提供跨文档事务。
+**导入校验**：`data.counters` 必须为对象（允许 `{}` 清空）；Key 与计数值遵循上述共同规则，记录形式使用 `time`，可选时间戳 `created_at` / `updated_at` 为非负安全整数。可选 `data.daily` 缺省时置为空对象（兼容旧版无 `daily` 备份），提供时校验 `YYYY-MM-DD` 有效日期及非负安全整数并保留最近 30 天。可选 `allowedDomains` 与白名单配置接口使用相同校验及规范化。先完整校验，再在锁内覆盖，写入失败不会因为预先删除而丢失旧计数。计数与域名配置属于两个文档，不提供跨文档事务。
 
 ### 7. 配置域名白名单
 
