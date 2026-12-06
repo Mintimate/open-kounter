@@ -14,6 +14,10 @@ const LOCKS_PREFIX = 'locks/'
 const DEFAULT_LOCK_TTL_MS = 5000
 const DEFAULT_LOCK_ATTEMPTS = 20
 const DEFAULT_LOCK_RETRY_MS = 40
+const DAILY_STATS_MAX_DAYS = 30
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000
+const DAILY_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 
 export function createOpenKounterStore(env) {
   return getStore({
@@ -85,9 +89,103 @@ export async function updateSystemState(store, updater) {
 export function createEmptyCountersDocument() {
   return {
     items: {},
+    daily: {},
     updatedAt: 0,
     version: '2.1'
   }
+}
+
+export function formatStatsDayKey(timestamp = Date.now()) {
+  const numeric = Number(timestamp)
+  const base = Number.isFinite(numeric) ? numeric : Date.now()
+  return new Date(base + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10)
+}
+
+export function listRecentDayKeys(days = 14, now = Date.now()) {
+  const safeDays = Math.max(1, Math.min(DAILY_STATS_MAX_DAYS, Number.parseInt(days, 10) || 14))
+  const keys = []
+  for (let offset = safeDays - 1; offset >= 0; offset--) {
+    keys.push(formatStatsDayKey(now - offset * DAY_MS))
+  }
+  return keys
+}
+
+function isValidDayKey(key) {
+  if (typeof key !== 'string' || !DAILY_DATE_PATTERN.test(key)) return false
+  const parsed = Date.parse(`${key}T00:00:00.000Z`)
+  if (!Number.isFinite(parsed)) return false
+  return new Date(parsed).toISOString().slice(0, 10) === key
+}
+
+export function normalizeDailyStats(daily) {
+  if (!daily || typeof daily !== 'object' || Array.isArray(daily)) return {}
+  const validEntries = Object.entries(daily)
+    .filter(([day, bucket]) => isValidDayKey(day) && bucket && typeof bucket === 'object' && !Array.isArray(bucket))
+    .sort(([left], [right]) => left.localeCompare(right))
+    .slice(-DAILY_STATS_MAX_DAYS)
+
+  return Object.fromEntries(validEntries.map(([day, bucket]) => [day, {
+    sitePv: normalizeNonNegativeSafeInt(bucket.sitePv),
+    siteUv: normalizeNonNegativeSafeInt(bucket.siteUv),
+    pageViews: normalizeNonNegativeSafeInt(bucket.pageViews)
+  }]))
+}
+
+function normalizeNonNegativeSafeInt(value) {
+  const parsed = Number.parseInt(value, 10)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return 0
+  return parsed
+}
+
+export function validateDailyImport(daily) {
+  if (daily === undefined) return {}
+  if (!daily || typeof daily !== 'object' || Array.isArray(daily)) {
+    throw new Error('daily must be an object')
+  }
+  const entries = Object.entries(daily).map(([day, bucket]) => {
+    if (!isValidDayKey(day) || !bucket || typeof bucket !== 'object' || Array.isArray(bucket)) {
+      throw new Error('Invalid daily stats entry')
+    }
+    return [day, {
+      sitePv: bucket.sitePv === undefined ? 0 : validateCounterValue(bucket.sitePv),
+      siteUv: bucket.siteUv === undefined ? 0 : validateCounterValue(bucket.siteUv),
+      pageViews: bucket.pageViews === undefined ? 0 : validateCounterValue(bucket.pageViews)
+    }]
+  })
+  return Object.fromEntries(
+    entries
+      .sort(([left], [right]) => left.localeCompare(right))
+      .slice(-DAILY_STATS_MAX_DAYS)
+  )
+}
+
+export function recordDailyCounterIncrement(daily, targets, timestamp = Date.now()) {
+  const normalized = normalizeDailyStats(daily)
+  if (!Array.isArray(targets) || targets.length === 0) return normalized
+
+  const dayKey = formatStatsDayKey(timestamp)
+  const currentBucket = Object.hasOwn(normalized, dayKey)
+    ? normalized[dayKey]
+    : { sitePv: 0, siteUv: 0, pageViews: 0 }
+
+  let sitePv = validateCounterValue(currentBucket.sitePv)
+  let siteUv = validateCounterValue(currentBucket.siteUv)
+  let pageViews = validateCounterValue(currentBucket.pageViews)
+
+  for (const target of targets) {
+    if (target === 'site-pv') {
+      sitePv = validateCounterValue(sitePv + 1)
+    } else if (target === 'site-uv') {
+      siteUv = validateCounterValue(siteUv + 1)
+    } else {
+      pageViews = validateCounterValue(pageViews + 1)
+    }
+  }
+
+  return normalizeDailyStats({
+    ...normalized,
+    [dayKey]: { sitePv, siteUv, pageViews }
+  })
 }
 
 export function normalizeCountersDocument(document) {
@@ -102,6 +200,7 @@ export function normalizeCountersDocument(document) {
       .map(([target, value]) => [target, normalizeCounterRecord(target, value)])
       .filter(([, value]) => value)
   )
+  normalized.daily = normalizeDailyStats(normalized.daily)
   normalized.updatedAt = Number(normalized.updatedAt) || 0
   normalized.version = normalized.version || '2.1'
 
@@ -216,6 +315,35 @@ export async function deleteCounterRecord(store, target) {
   })
 }
 
+export async function deleteCounterRecordsBatch(store, targets) {
+  if (!Array.isArray(targets) || targets.length > 100) {
+    throw new Error('targets must be an array with at most 100 items')
+  }
+  const uniqueTargets = [...new Set(targets.map((target) => validateCounterTarget(target)))]
+  if (uniqueTargets.length === 0) {
+    return { deletedCount: 0, targets: [] }
+  }
+
+  let deletedCount = 0
+  await updateCountersDocument(store, (current) => {
+    const nextItems = { ...current.items }
+    deletedCount = 0
+    for (const target of uniqueTargets) {
+      if (Object.hasOwn(nextItems, target)) {
+        delete nextItems[target]
+        deletedCount++
+      }
+    }
+    return {
+      ...current,
+      items: nextItems,
+      updatedAt: Date.now()
+    }
+  })
+
+  return { deletedCount, targets: uniqueTargets }
+}
+
 export async function updateCounterRecord(store, target, updater) {
   validateCounterTarget(target)
   return updateCountersDocument(store, (current) => {
@@ -262,11 +390,13 @@ export function validateCounterImport(counters) {
   }))
 }
 
-export async function replaceAllCounterRecords(store, counters) {
+export async function replaceAllCounterRecords(store, counters, daily) {
   const items = validateCounterImport(counters)
+  const normalizedDaily = validateDailyImport(daily)
 
   const document = await updateCountersDocument(store, () => ({
     items,
+    daily: normalizedDaily,
     updatedAt: Date.now(),
     version: '2.1'
   }))
