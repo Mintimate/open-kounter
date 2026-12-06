@@ -338,7 +338,7 @@ function base64URLDecode(base64url) {
 </script>
 
 <template>
-  <div class="bg-dark-800 rounded-xl border border-dark-700 shadow-sm p-4">
+  <div class="surface-card p-5">
     <div class="flex items-center justify-between mb-1">
       <h3 class="text-base font-semibold text-white">Passkey 管理</h3>
       <div v-if="hasPasskey" class="px-2 py-0.5 bg-green-500/10 border border-green-500/20 rounded text-green-400 text-xs flex items-center gap-1">
@@ -347,16 +347,19 @@ function base64URLDecode(base64url) {
         </svg>
         已绑定
       </div>
+      <div v-else class="px-2 py-0.5 bg-dark-700/60 border border-dark-600/60 rounded text-gray-400 text-xs">
+        未绑定
+      </div>
     </div>
-    <p class="text-xs text-gray-500 mb-3">使用生物识别快速登录</p>
+    <p class="text-xs text-gray-500 mb-3">使用生物识别快速登录管理后台</p>
 
-    <div class="space-y-2">
+    <div class="space-y-3">
       <button
         @click="handleBindPasskey"
         :disabled="loading"
         class="button-secondary button-compact w-full"
       >
-        <svg v-if="loading" class="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+        <svg v-if="loading" class="animate-spin h-4 w-4 text-current" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
         </svg>
@@ -390,16 +393,18 @@ function base64URLDecode(base64url) {
       <div v-if="hasPasskey" class="border-t border-dark-700 pt-2 mt-2">
         <div class="flex items-center justify-between mb-2">
           <p class="text-xs text-gray-500">更新 Token</p>
-          <div class="flex gap-2 text-xs" v-if="hasPasskey">
+          <div class="inline-flex rounded-md border border-control-border bg-control p-0.5 text-xs" v-if="hasPasskey">
             <button 
+              type="button"
               @click="authMethod = 'passkey'"
               class="px-2 py-0.5 rounded transition-colors"
-              :class="authMethod === 'passkey' ? 'bg-primary-500/20 text-primary-400' : 'text-gray-500 hover:text-gray-300'"
+              :class="authMethod === 'passkey' ? 'bg-primary/15 text-primary font-medium' : 'text-gray-500 hover:text-gray-300'"
             >Passkey</button>
             <button 
+              type="button"
               @click="authMethod = 'token'"
               class="px-2 py-0.5 rounded transition-colors"
-              :class="authMethod === 'token' ? 'bg-primary-500/20 text-primary-400' : 'text-gray-500 hover:text-gray-300'"
+              :class="authMethod === 'token' ? 'bg-primary/15 text-primary font-medium' : 'text-gray-500 hover:text-gray-300'"
             >旧 Token</button>
           </div>
         </div>
