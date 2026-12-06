@@ -1,8 +1,64 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>
+    .bg-tile {
+      fill: #ffffff;
+      stroke: #dbe4f0;
+      stroke-width: 2;
+    }
+    .tail-inner {
+      stroke: #f97316;
+      stroke-opacity: 0.95;
+    }
+    .tail-outer {
+      stroke: #0ea5e9;
+      stroke-opacity: 0.45;
+    }
+    .node-orange {
+      fill: #f97316;
+      stroke: #ffffff;
+    }
+    .node-cyan {
+      fill: #0ea5e9;
+      stroke: #ffffff;
+    }
+    .node-accent {
+      fill: #1d4ed8;
+      stroke: #ffffff;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .bg-tile {
+        fill: #111827;
+        stroke: #1f2937;
+        stroke-width: 1.5;
+      }
+      .tail-inner {
+        stroke: #fb923c;
+        stroke-opacity: 0.9;
+      }
+      .tail-outer {
+        stroke: #38bdf8;
+        stroke-opacity: 0.4;
+      }
+      .node-orange {
+        fill: #f97316;
+        stroke: #111827;
+      }
+      .node-cyan {
+        fill: #38bdf8;
+        stroke: #111827;
+      }
+      .node-accent {
+        fill: #ffffff;
+        stroke: #111827;
+      }
+    }
+  </style>
+
   <defs>
     <linearGradient id="speedArc" x1="10" y1="50" x2="54" y2="12" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#1d4ed8" />
-      <stop offset="58%" stop-color="#3b82f6" />
+      <stop offset="58%" stop-color="#2563eb" />
       <stop offset="100%" stop-color="#38bdf8" />
     </linearGradient>
     <linearGradient id="coreBlob" x1="18" y1="46" x2="48" y2="18" gradientUnits="userSpaceOnUse">
@@ -11,8 +67,8 @@
     </linearGradient>
   </defs>
 
-  <!-- 饱满无白边圆角深色底板 -->
-  <rect x="0" y="0" width="64" height="64" rx="16" fill="#111827" />
+  <!-- 自适应深浅色圆角底板（默认亮色，深色模式下自动切换） -->
+  <rect class="bg-tile" x="1" y="1" width="62" height="62" rx="15" />
 
   <!-- 蓝青主调极速开放环（Open 开口 + 速度仪表盘轨迹） -->
   <path
@@ -24,24 +80,22 @@
 
   <!-- 开口处速度尾迹（内层轻暖橙点睛 + 外层淡蓝青余韵） -->
   <path
+    class="tail-inner"
     d="M52.8 21.8A22.5 22.5 0 0 1 54.4 29.8"
-    stroke="#fb923c"
-    stroke-opacity="0.9"
     stroke-width="2.5"
     stroke-linecap="round"
   />
   <path
+    class="tail-outer"
     d="M55.8 20.2A26 26 0 0 1 57.6 28.4"
-    stroke="#38bdf8"
-    stroke-opacity="0.4"
     stroke-width="2"
     stroke-linecap="round"
   />
 
-  <!-- 边缘节点（右上极速头节点用暖橙点睛，其余保持清爽蓝白） -->
-  <circle cx="46.5" cy="14.2" r="3.4" fill="#f97316" stroke="#111827" stroke-width="1.5" />
-  <circle cx="51.8" cy="43" r="3.2" fill="#38bdf8" stroke="#111827" stroke-width="1.5" />
-  <circle cx="11.8" cy="23.5" r="2.9" fill="#ffffff" stroke="#111827" stroke-width="1.4" />
+  <!-- 边缘节点 -->
+  <circle class="node-orange" cx="46.5" cy="14.2" r="3.4" stroke-width="1.5" />
+  <circle class="node-cyan" cx="51.8" cy="43" r="3.2" stroke-width="1.5" />
+  <circle class="node-accent" cx="11.8" cy="23.5" r="2.9" stroke-width="1.4" />
 
   <!-- 前倾流线型 Blob 动感核心 -->
   <path
