@@ -2,9 +2,12 @@
 
 [返回首页](../README.md) · [部署与配置](deployment.md) · [维护与升级](maintenance.md)
 
-主 API 的基础路径为 `/api`，旧 KV 迁移出口为 `/legacy-api/migrate`。JSON 响应使用 `code: 0` 表示成功、`1000` 表示失败、`1404` 表示未找到；通常 HTTP 状态为 200，调用端还须检查业务 `code`。`OPTIONS` 返回 204，OIDC 浏览器跳转使用 302。
+主 API 基础路径为 `/api`，旧版 KV 只读迁移出口为 `/legacy-api/migrate`。除 `OPTIONS` 预检返回 `204`、OIDC 浏览器跳转返回 `302` 外，其余接口统一返回 HTTP `200` 的 JSON，通过业务码区分结果：`code: 0` 表示成功、`1000` 表示失败、`1404` 表示目标不存在，调用方须检查业务 `code`。
 
-**计数参数约束**：读取、递增、设置、删除及导入使用同一 Target Key 规则：必须是非空、非纯空白的字符串，长度不超过 2048；有效 Key 原样保留。计数值必须为非负安全整数（`0`～`Number.MAX_SAFE_INTEGER`），也接受仅含数字的字符串；负数、小数、混合文本和超出安全整数范围的值均被拒绝。递增溢出会报错，不写入计数文档。
+**参数与防覆盖约束**：
+- **Target Key**：读取、递增、设置、删除及导入统一要求非空且非纯空白字符串，长度 `≤ 2048`，合法键值原样保留。
+- **计数值**：必须为非负安全整数（`0` ～ `Number.MAX_SAFE_INTEGER`，或纯数字字符串）；负数、小数、混合文本及溢出值均直接拒绝且不落盘。
+- **首次写入保护**：首次创建计数或系统状态文档时若检测到存储层已存在同名对象，接口会返回 `code: 1000` 并拦截写入，防止瞬态读取未命中覆盖已有数据，详见 [首次写入与瞬态 404 防护](blob-concurrency.md#首次写入与瞬态-404-防护)。
 
 ## 公开接口 (无需认证)
 
@@ -243,37 +246,30 @@ OIDC 相关接口用于单点登录绑定、登录回调和状态管理。
 
 ## Passkey 校验与兼容
 
-- Cloud Functions 使用 `@simplewebauthn/server` 校验注册响应及登录签名，包括 challenge、可信 Origin、RP ID、用户存在/验证标志与签名计数器；注册和登录均要求 `userVerification: required`。
-- `POST /api/passkey` 的 `generateAuthenticationOptions` 支持 `data.purpose`，默认 `authentication`；调用 `generateManagementToken` 前须传 `management`，两类 challenge 不能互换。管理 Token 必须由新版本验签生成，并且仅能消费一次。
-- 新凭证使用 Base64URL 编码的 COSE 公钥并标记 `publicKeyFormat: "cose"`。旧版存储的 attestationObject 会在验证 RP ID 和 Credential ID 后提取公钥，成功验签后才更新格式；无法解析的旧凭证需通过 Token 登录后重新绑定。
-- 升级前进行中的登录/绑定需重新发起；旧版未验证的临时管理凭证不再接受。实际管理员 Token 仅在成功的登录交换中返回，以兼容现有前端 Bearer 鉴权。
+- **强校验与用户验证**：服务端基于 `@simplewebauthn/server` 校验 Challenge、可信 Origin、RP ID、用户存在/验证标志及签名计数器；注册与登录均强制 `userVerification: required`。
+- **用途隔离**：`generateAuthenticationOptions` 支持 `data.purpose`（默认 `authentication`，生成管理凭证前须传 `management`），两类 Challenge 严格隔离、不可混用，且管理凭证仅可一次性消费。
+- **公钥格式平滑升级**：新注册凭证保存为 Base64URL 编码的 COSE 公钥（`publicKeyFormat: "cose"`）；旧版存储的 `attestationObject` 会在首次成功验签后自动提取并升级格式，无法解析的异常旧凭证可通过管理员 Token 登录后重新绑定。
+- **升级切换说明**：版本切换期间未完成的旧版登录/绑定流程会被拒绝，重新发起即可；管理员 Token 仅在完整验签通过后下发。
 
 ## Passkey Challenge 生命周期与清理
 
-- 注册、登录和管理验证各自生成独立、5 分钟有效的 Challenge，以随机 ID 条件创建，不复用或续期。新流程不删除其它流程的 Challenge，也不再设置用户级 `currentChallengeId`；历史字段不参与新流程判定，仅在消费/取消同 ID 时清理匹配的旧引用。
-- 验证仍校验用途、Origin、RP ID、签名和签名计数器，并唯一消费对应 Challenge。并行流程互不删除 Challenge；同一凭证的签名计数器读改写在用户锁内执行，乱序到达的较小计数器仍可能被拒绝。重新注册仍替换该用户旧凭证，并发注册按提交顺序串行保存。
-- 前端在取消、失败、卸载或 `pagehide` 时，尽力调用 `POST /api/passkey`，Body 为 `{ "action": "cancelChallenge", "data": { "challengeId": "<本次 ID>" } }`。取消仅针对该 ID，可重复调用；ID 为 1～128 位字母、数字、下划线或连字符。取消未过期 Challenge 时仍保留一次性消费回执；已过期原文档可以直接清理。调用端必须持有本次生成响应中的 ID，不能按用户名取消其它流程。
-- 前端清理请求使用独立的 5 秒超时，离开页面使用 `keepalive`；不会阻塞下一次重试。生成选项最多等待 15 秒，以便清理取消后迟到的 ID。无法收到 ID、断网或浏览器终止时，仍可能遗留原文档。验证成功不重复取消，验签请求不自动重试。
+- **多流程并行隔离**：每次注册、登录或管理验证均使用独立随机 ID 条件创建有效期 5 分钟的 Challenge，互不覆盖或续期；签名计数器更新与重新绑定替换旧凭证仍在用户锁内串行执行。
+- **前端主动取消**：当用户取消弹窗、认证失败、卸载组件或离开页面（`pagehide`）时，前端会调用 `POST /api/passkey`（`{ "action": "cancelChallenge", "data": { "challengeId": "<本次 ID>" } }`，5 秒独立超时 + `keepalive`）尽力清理本次 Challenge。取消未过期 Challenge 仍保留防重放消费回执，不影响其他并行流程。
 
 ### 回收过期 Challenge
 
 - **URL**：`POST /api/maintenance/challenges`
-- **手动鉴权**：`Authorization: Bearer <管理员 Token>`，复用管理 API 鉴权；Body 可传 `{}`。
-- **定时鉴权**：无 `Authorization` 时，接受私有定时配置生成的 `{ "cleanupToken": "<清理专用凭证>" }`，请求体最多 1024 字节。配置密钥缺失、凭证错误或请求体无效均拒绝；带有 `Authorization` 的请求只按管理员鉴权，不回退到定时凭证。
-- 请求体限制按原始流字节计算，兼容 Makers 将 `request.body` 包装为已解析 JSON 的运行时行为。
-- 调用方不能指定清理前缀、Key 或过期时间。专用凭证仅被此端点接受，不能用于其它管理 API。
-- **响应示例**：`{ "code": 0, "data": { "scanned": 100, "deleted": 80, "skipped": 20, "failed": 0, "hasMore": true } }`。
+- **鉴权方式（二选一）**：
+  - **管理员手动调用**：携带 `Authorization: Bearer <管理员 Token>`，Body 传 `{}`（只要带 `Authorization` 头即严格走管理员鉴权，不回退定时凭证）。
+  - **原生定时调用**：不带 `Authorization` 头，请求体传入构建期派生的 `{ "cleanupToken": "<清理专用凭证>" }`（按原始字节流限制 `≤ 1024` 字节，兼容 Makers 运行时包装行为）。专用凭证仅限该端点可用。
+- **响应示例**：`{ "code": 0, "data": { "scanned": 100, "deleted": 80, "skipped": 20, "failed": 0, "hasMore": true } }`
 
 | 字段 | 含义 |
 |---|---|
-| `scanned` | 本次尝试读取的 Challenge 文档数量 |
-| `deleted` | 本次完成删除的过期原文档数量 |
-| `skipped` | 未过期、缺失、过期字段无效或不在允许前缀内的条目数量 |
-| `failed` | 本次读取、JSON 解析或删除失败的数量；`code: 0` 不代表该值一定为 0 |
-| `hasMore` | 是否仍有扫描进度需要继续；为 `true` 时可再次调用同一接口 |
+| `scanned` | 本批实际读取检查的 Challenge 文档数 |
+| `deleted` | 本批成功删除的过期原文档数 |
+| `skipped` | 未满过期阈值、字段缺失或不在目标前缀内而跳过的条目数 |
+| `failed` | 读取、JSON 解析或删除失败的条目数（`code: 0` 时仍可能大于 `0`） |
+| `hasMore` | 是否仍有剩余条目待扫描；为 `true` 时可继续调用同一接口续扫 |
 
-每批最多检查 100 条，仅删除 `passkey/challenges/` 下 `expiresAt` 为有限数字且已过期至少 60 秒的原文档。使用强一致列举与读取，约 10 秒后停止开始新的操作；已开始的存储操作会等待完成，因此这不是强制的 HTTP 超时。进度保存到 `system/maintenance/passkey-challenges.json`，扫描结束后归零，下次调用重新全扫。临时读取或删除失败会保留重试位置；坏 JSON 保留并跳过，下一轮全扫再次检查。
-
-回收与旧 KV 迁移共用不可抢占锁，锁忙时本次失败，稍后重试。回收不删除 `auth/consumed/` 回执、Passkey 凭证、用户数据或其它锁；相关恢复边界见 [Blob 并发与恢复设计](blob-concurrency.md)。
-
-原生定时任务的启用、密钥配置和运行说明见 [原生定时清理](maintenance.md#原生定时清理)。
+**执行与安全边界**：单批最多扫描 100 条，仅删除 `passkey/challenges/` 下已过期至少 60 秒的原文档（保留 `auth/consumed/` 回执），单次协作预算约 10 秒，进度持久化于 `system/maintenance/passkey-challenges.json` 并在全扫完成后归零。该接口与旧版 KV 迁移共用不可抢占锁，锁忙时直接返回失败等待下次重试。详见 [Blob 并发与恢复设计](blob-concurrency.md) 与 [原生定时清理](maintenance.md#原生定时清理)。
