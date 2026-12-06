@@ -6,6 +6,7 @@ import ChallengeMaintenance from './dashboard/ChallengeMaintenance.vue'
 import CounterList from './dashboard/CounterList.vue'
 import DataBackup from './dashboard/DataBackup.vue'
 import DomainConfig from './dashboard/DomainConfig.vue'
+import IntegrationGuide from './dashboard/IntegrationGuide.vue'
 import OidcManager from './dashboard/OidcManager.vue'
 import PasskeyManager from './dashboard/PasskeyManager.vue'
 import SingleCounterManager from './dashboard/SingleCounterManager.vue'
@@ -58,7 +59,7 @@ const handleSelectTarget = (target) => {
     <!-- 顶部分段视图导航 -->
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <div
-        class="inline-flex self-start rounded-xl border border-control-border bg-control p-1 shadow-sm"
+        class="inline-flex flex-wrap self-start rounded-xl border border-control-border bg-control p-1 shadow-sm"
         role="tablist"
         aria-label="仪表盘功能分区"
       >
@@ -94,10 +95,32 @@ const handleSelectTarget = (target) => {
           </svg>
           <span>系统设置与维护</span>
         </button>
+
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'guide'"
+          class="inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all"
+          :class="activeTab === 'guide'
+            ? 'bg-primary/15 text-primary shadow-sm'
+            : 'text-gray-400 hover:text-gray-200'"
+          @click="activeTab = 'guide'"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
+          </svg>
+          <span>接入指南</span>
+        </button>
       </div>
 
       <p class="text-xs text-gray-500">
-        {{ activeTab === 'analytics' ? '全宽展示统计趋势、目录分布与计数器列表' : '配置无密码登录、来源白名单、数据备份与存储清理' }}
+        {{
+          activeTab === 'analytics'
+            ? '全宽展示统计趋势、目录分布与计数器列表'
+            : activeTab === 'settings'
+              ? '配置无密码登录、来源白名单、数据备份与存储清理'
+              : '查看公开计数与管理 API 语法、适配器约定与 AI 迁移命令'
+        }}
       </p>
     </div>
 
@@ -159,6 +182,11 @@ const handleSelectTarget = (target) => {
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- 分区三：接入指南 -->
+    <div v-show="activeTab === 'guide'">
+      <IntegrationGuide />
     </div>
   </div>
 </template>
