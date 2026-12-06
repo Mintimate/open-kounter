@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="public/favicon.png" width="128" height="128" alt="Open Kounter">
+  <img src="public/favicon.svg" width="128" height="128" alt="Open Kounter">
 </p>
 
 <h1 align="center">Open Kounter</h1>
@@ -81,12 +81,18 @@ edgeone makers deploy -n open-kounter
 
 以下为实际界面截图，统计值、页面路径和账号信息均为示例数据。
 
-![暗色仪表盘：统计概览、计数列表与管理面板](other/demoOfAdmin.webp)
+**统计概览**
+
+![数据看板左半为暗色、右半为亮色，展示累计 PV、UV 等六项指标和近 14 天访问趋势](other/demoOfAdmin.webp)
+
+**计数器列表**
+
+![搜索 /docs/ 后的计数器列表，展示五个页面的访问计数、更新时间和编辑入口](other/demoOfCounters.webp)
 
 <details>
-<summary>亮色仪表盘与登录页</summary>
+<summary>查看亮色系统设置与登录页</summary>
 
-![亮色仪表盘](other/demoOfAdminLight.webp)
+![亮色系统设置，展示登录认证、来源白名单、数据备份与存储维护](other/demoOfAdminLight.webp)
 
 ![登录页：Token、Passkey 与 OIDC](other/demoOfLogin.webp)
 
