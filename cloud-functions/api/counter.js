@@ -1,8 +1,13 @@
 import {
   deleteCounterRecord,
+  deleteCounterRecordsBatch,
+  formatStatsDayKey,
   getCounterRecord,
-  listCounterRecords,
+  listRecentDayKeys,
+  loadCountersDocument,
   loadSystemState,
+  normalizeCounterRecord,
+  recordDailyCounterIncrement,
   replaceAllCounterRecords,
   updateCountersDocument,
   updateCounterRecord,
@@ -25,10 +30,16 @@ import {
 import { importLegacyBundle, migrateFromLegacy } from './_legacyMigration.js'
 
 const STALE_COUNTER_DAYS = 30
-const STALE_COUNTER_MS = STALE_COUNTER_DAYS * 24 * 60 * 60 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000
+const STALE_COUNTER_MS = STALE_COUNTER_DAYS * DAY_MS
+const ACTIVE_24H_MS = DAY_MS
+const ACTIVE_7D_MS = 7 * DAY_MS
 const SUMMARY_LIST_LIMIT = 8
+const PATH_GROUP_LIMIT = 6
+const TREND_DAYS = 14
 const SITE_COUNTER_TARGETS = new Set(['site-pv', 'site-uv'])
 const SORT_FIELDS = new Set(['count', 'created_at', 'target', 'updated_at'])
+const FILTER_MODES = new Set(['all', 'pages', 'site', 'active24h', 'stale', 'zero'])
 const MAX_BATCH_SIZE = 100
 
 export async function onRequest(context) {
@@ -103,21 +114,38 @@ export async function onRequest(context) {
       return successResponse(request, { deleted: true, target })
     }
 
+    if (action === 'batch_delete') {
+      await requireAuth(request, store, env)
+      const result = await deleteCounterRecordsBatch(store, body.targets)
+      return successResponse(request, {
+        deleted: true,
+        deletedCount: result.deletedCount,
+        targets: result.targets
+      })
+    }
+
     if (action === 'summary') {
       await requireAuth(request, store, env)
-      const counters = await listCounterRecords(store)
-      return successResponse(request, createCounterSummary(counters))
+      const document = await loadCountersDocument(store)
+      const counters = Object.values(document.items)
+      return successResponse(request, createCounterSummary(counters, document.daily))
     }
 
     if (action === 'list') {
       await requireAuth(request, store, env)
+      const now = Date.now()
       const page = Math.max(1, Number.parseInt(body.page, 10) || 1)
       const pageSize = Math.min(100, Math.max(1, Number.parseInt(body.pageSize, 10) || 20))
       const query = String(body.query || '').trim().toLocaleLowerCase()
+      const filter = FILTER_MODES.has(body.filter) ? body.filter : 'all'
+      const prefix = typeof body.prefix === 'string' ? body.prefix.trim() : ''
       const sortBy = SORT_FIELDS.has(body.sortBy) ? body.sortBy : 'updated_at'
       const sortOrder = body.sortOrder === 'asc' ? 'asc' : 'desc'
-      const counters = await listCounterRecords(store)
+      const document = await loadCountersDocument(store)
+      const counters = Object.values(document.items)
       const filteredCounters = counters
+        .filter((item) => matchesCounterFilter(item, filter, now))
+        .filter((item) => !prefix || matchesPathPrefix(item.target, prefix))
         .filter((item) => !query || item.target.toLocaleLowerCase().includes(query))
         .sort(createCounterComparator(sortBy, sortOrder))
       const total = filteredCounters.length
@@ -132,9 +160,11 @@ export async function onRequest(context) {
         pageSize,
         totalPages: Math.ceil(total / pageSize),
         query,
+        filter,
+        prefix,
         sortBy,
         sortOrder,
-        ...(body.includeSummary === true ? { summary: createCounterSummary(counters) } : {})
+        ...(body.includeSummary === true ? { summary: createCounterSummary(counters, document.daily, now) } : {})
       })
     }
 
@@ -162,10 +192,12 @@ export async function onRequest(context) {
 
     if (action === 'export_all') {
       const { state } = await requireAuth(request, store, env)
-      const counters = await listCounterRecords(store)
+      const document = await loadCountersDocument(store)
+      const counters = Object.values(document.items)
 
       return successResponse(request, {
         counters: Object.fromEntries(counters.map((item) => [item.target, item])),
+        daily: document.daily,
         allowedDomains: state.allowedDomains,
         timestamp: Date.now(),
         version: '2.0'
@@ -180,7 +212,7 @@ export async function onRequest(context) {
 
       const allowedDomains = body.data.allowedDomains === undefined
         ? undefined : normalizeAllowedDomains(body.data.allowedDomains)
-      const imported = await replaceAllCounterRecords(store, body.data.counters)
+      const imported = await replaceAllCounterRecords(store, body.data.counters, body.data.daily)
       if (allowedDomains !== undefined) {
         await updateSystemState(store, (current) => ({
           ...current,
@@ -231,15 +263,30 @@ export async function onRequest(context) {
 }
 
 async function incrementCounter(store, target) {
-  return updateCounterRecord(store, target, (current) => {
+  validateCounterTarget(target)
+  let updatedRecord = null
+  await updateCountersDocument(store, (current) => {
     const now = Date.now()
-    return {
+    const currentRecord = Object.hasOwn(current.items, target) ? current.items[target] : null
+    const nextRecord = normalizeCounterRecord(target, {
       target,
-      time: validateCounterValue(validateCounterValue(current?.time ?? 0) + 1),
-      created_at: current?.created_at || now,
+      time: validateCounterValue(validateCounterValue(currentRecord?.time ?? 0) + 1),
+      created_at: currentRecord?.created_at || now,
       updated_at: now
+    })
+    const nextItems = { ...current.items }
+    Object.defineProperty(nextItems, target, {
+      value: nextRecord, enumerable: true, configurable: true, writable: true
+    })
+    updatedRecord = nextRecord
+    return {
+      ...current,
+      items: nextItems,
+      daily: recordDailyCounterIncrement(current.daily, [target], now),
+      updatedAt: now
     }
   })
+  return updatedRecord
 }
 
 function validateBatchTargets(requests) {
@@ -291,38 +338,127 @@ async function incrementCountersBatch(store, targets) {
       })
     }
 
+    next.daily = recordDailyCounterIncrement(current.daily, targets, now)
     return next
   })
 
   return results
 }
 
-function createCounterSummary(counters, now = Date.now()) {
+function createCounterSummary(counters, daily = {}, now = Date.now()) {
   const sitePv = counters.find((item) => item.target === 'site-pv')?.time || 0
   const siteUv = counters.find((item) => item.target === 'site-uv')?.time || 0
   const pageCounters = counters.filter((item) => !SITE_COUNTER_TARGETS.has(item.target))
+  const totalPageViews = pageCounters.reduce((sum, item) => sum + Math.max(0, Number(item.time) || 0), 0)
+  const pvPerUv = siteUv > 0 ? Math.round((sitePv / siteUv) * 100) / 100 : 0
   const latestUpdatedAt = counters.reduce(
     (latest, item) => Math.max(latest, Number(item.updated_at) || 0),
     0
   )
   const staleBefore = now - STALE_COUNTER_MS
+  const active24hAfter = now - ACTIVE_24H_MS
+  const active7dAfter = now - ACTIVE_7D_MS
 
   const topPages = selectTopCounters(pageCounters, 'count')
   const recentlyActive = selectTopCounters(pageCounters, 'updated_at')
+  const pathGroups = summarizePathGroups(pageCounters, totalPageViews)
+  const dailyTrend = buildDailyTrend(daily, now)
+  const todayKey = formatStatsDayKey(now)
+  const todayBucket = dailyTrend.find((entry) => entry.date === todayKey) || {
+    date: todayKey,
+    sitePv: 0,
+    siteUv: 0,
+    pageViews: 0
+  }
+  const last7dEntries = dailyTrend.slice(-7)
+  const last7d = last7dEntries.reduce((acc, entry) => ({
+    sitePv: acc.sitePv + entry.sitePv,
+    siteUv: acc.siteUv + entry.siteUv,
+    pageViews: acc.pageViews + entry.pageViews
+  }), { sitePv: 0, siteUv: 0, pageViews: 0 })
 
   return {
     sitePv,
     siteUv,
+    totalPageViews,
+    pvPerUv,
     totalCounters: counters.length,
     pageCounters: pageCounters.length,
+    active24hCounters: counters.filter((item) => item.updated_at && item.updated_at >= active24hAfter).length,
+    active7dCounters: counters.filter((item) => item.updated_at && item.updated_at >= active7dAfter).length,
+    created7dCounters: counters.filter((item) => item.created_at && item.created_at >= active7dAfter).length,
     staleCounters: counters.filter((item) => !item.updated_at || item.updated_at < staleBefore).length,
     zeroCounters: counters.filter((item) => !item.time || item.time <= 0).length,
     staleAfterDays: STALE_COUNTER_DAYS,
     latestUpdatedAt,
     generatedAt: now,
+    today: todayBucket,
+    last7d,
+    dailyTrend,
+    pathGroups,
     topPages,
     recentlyActive
   }
+}
+
+function buildDailyTrend(daily, now) {
+  const safeDaily = daily && typeof daily === 'object' ? daily : {}
+  return listRecentDayKeys(TREND_DAYS, now).map((date) => {
+    const bucket = Object.hasOwn(safeDaily, date) ? safeDaily[date] : null
+    return {
+      date,
+      sitePv: Math.max(0, Number(bucket?.sitePv) || 0),
+      siteUv: Math.max(0, Number(bucket?.siteUv) || 0),
+      pageViews: Math.max(0, Number(bucket?.pageViews) || 0)
+    }
+  })
+}
+
+function resolvePathGroup(target) {
+  if (!target.startsWith('/')) {
+    return { prefix: '__custom__', label: '自定义 Key' }
+  }
+  const segments = target.split('/').filter(Boolean)
+  if (segments.length === 0) {
+    return { prefix: '/', label: '/ (首页)' }
+  }
+  const prefix = `/${segments[0]}/`
+  return { prefix, label: prefix }
+}
+
+function matchesPathPrefix(target, prefix) {
+  if (SITE_COUNTER_TARGETS.has(target)) return false
+  return resolvePathGroup(target).prefix === prefix
+}
+
+function matchesCounterFilter(item, filter, now) {
+  if (filter === 'pages') return !SITE_COUNTER_TARGETS.has(item.target)
+  if (filter === 'site') return SITE_COUNTER_TARGETS.has(item.target)
+  if (filter === 'active24h') return Boolean(item.updated_at && item.updated_at >= now - ACTIVE_24H_MS)
+  if (filter === 'stale') return Boolean(!item.updated_at || item.updated_at < now - STALE_COUNTER_MS)
+  if (filter === 'zero') return Boolean(!item.time || item.time <= 0)
+  return true
+}
+
+function summarizePathGroups(pageCounters, totalPageViews) {
+  if (pageCounters.length === 0) return []
+  const groups = new Map()
+  for (const item of pageCounters) {
+    const { prefix, label } = resolvePathGroup(item.target)
+    const count = Math.max(0, Number(item.time) || 0)
+    const current = groups.get(prefix) || { prefix, label, count: 0, pages: 0 }
+    current.count += count
+    current.pages += 1
+    groups.set(prefix, current)
+  }
+
+  return [...groups.values()]
+    .sort((left, right) => (right.count - left.count) || (right.pages - left.pages) || left.prefix.localeCompare(right.prefix))
+    .slice(0, PATH_GROUP_LIMIT)
+    .map((group) => ({
+      ...group,
+      share: totalPageViews > 0 ? Math.round((group.count / totalPageViews) * 1000) / 10 : 0
+    }))
 }
 
 function selectTopCounters(counters, sortBy) {

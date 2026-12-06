@@ -95,11 +95,21 @@ defineExpose({ loadConfig })
 </script>
 
 <template>
-  <div class="bg-dark-800 rounded-xl border border-dark-700 shadow-sm p-4">
-    <h3 class="text-base font-semibold text-white mb-1">域名白名单</h3>
-    <p class="text-xs text-gray-500 mb-3">配置允许调用的来源</p>
+  <div class="surface-card p-5">
+    <div class="flex items-center justify-between gap-2 mb-1">
+      <h3 class="text-base font-semibold text-white">域名白名单</h3>
+      <span
+        class="px-2 py-0.5 rounded text-xs border"
+        :class="allowedDomains.length > 0
+          ? 'bg-primary/10 border-primary/20 text-primary'
+          : 'bg-dark-700/60 border-dark-600/60 text-gray-400'"
+      >
+        {{ allowedDomains.length > 0 ? `已限制 ${allowedDomains.length} 项` : '允许全部来源' }}
+      </span>
+    </div>
+    <p class="text-xs text-gray-500 mb-3">配置允许调用计数递增接口的来源域名</p>
     
-    <div class="mb-3 rounded-md border border-primary/20 bg-primary/10 px-3 py-2">
+    <div class="mb-3 rounded-lg border border-primary/20 bg-primary/10 px-3 py-2">
       <p class="text-xs leading-relaxed text-primary">
         留空或 <code>*</code> 允许所有。填写完整来源（如 https://example.com），或用 <code>*.example.com</code> 仅允许其子域名。
       </p>

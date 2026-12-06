@@ -47,7 +47,7 @@ const handleKeydown = async (event, currentIndex) => {
 
 <template>
   <div
-    class="inline-flex h-8 items-center gap-0.5 rounded-md border border-control-border bg-control px-0.5 shadow-lg shadow-dark-900/10 backdrop-blur-xl"
+    class="inline-flex h-8 items-center gap-0.5 rounded-md border border-control-border bg-control px-0.5 backdrop-blur-xl"
     role="radiogroup"
     aria-label="界面主题"
   >

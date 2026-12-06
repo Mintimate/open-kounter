@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -15,10 +15,30 @@ const emit = defineEmits(['confirm', 'cancel', 'update:show'])
 
 const inputValue = ref('')
 
+const handleCancel = () => {
+  if (props.loading) return
+  emit('cancel')
+  emit('update:show', false)
+}
+
+const handleKeydown = (event) => {
+  if (event.key === 'Escape' && props.show && !props.loading) {
+    event.preventDefault()
+    handleCancel()
+  }
+}
+
 watch(() => props.show, (val) => {
   if (!val) {
     inputValue.value = ''
+    window.removeEventListener('keydown', handleKeydown)
+  } else {
+    window.addEventListener('keydown', handleKeydown)
   }
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
 })
 
 const isConfirmDisabled = () => {
@@ -33,11 +53,6 @@ const handleConfirm = () => {
   }
 }
 
-const handleCancel = () => {
-  emit('cancel')
-  emit('update:show', false)
-}
-
 const variantClasses = {
   primary: 'button-primary',
   danger: 'button-danger-solid',
@@ -46,8 +61,15 @@ const variantClasses = {
 </script>
 
 <template>
-  <div v-if="show" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-    <div class="bg-dark-800 rounded-xl border border-dark-700 shadow-2xl max-w-md w-full p-6 space-y-6">
+  <div
+    v-if="show"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+    role="dialog"
+    aria-modal="true"
+    :aria-label="title"
+    @click.self="handleCancel"
+  >
+    <div class="surface-card max-w-md w-full p-6 space-y-6">
       <!-- Header -->
       <div>
         <h3 class="text-xl font-bold text-white mb-2">{{ title }}</h3>
@@ -64,6 +86,7 @@ const variantClasses = {
           type="text" 
           class="form-control w-full px-3 py-2 text-base focus:border-danger focus:ring-danger/20 md:text-sm"
           placeholder="在此输入确认文本"
+          @keyup.enter="handleConfirm"
         />
       </div>
 

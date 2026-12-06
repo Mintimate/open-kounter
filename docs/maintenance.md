@@ -10,7 +10,7 @@
 
 ## Challenge 清理
 
-Passkey 流程会尽力清理取消或失败时产生的 Challenge，但断网、浏览器终止或无法收到 ID 时仍可能遗留文档。管理员可调用 `POST /api/maintenance/challenges` 分批回收过期原文档；鉴权、请求和统计字段见 [API：回收过期 Challenge](api.md#回收过期-challenge)。回收不删除消费回执、Passkey 凭证、用户数据或其它锁。
+Passkey 流程会尽力清理取消或失败时产生的 Challenge，但断网、浏览器终止或无法收到 ID 时仍可能遗留文档。管理员可在管理后台「系统设置与维护 → Challenge 存储维护」卡片中一键触发分批清理，或直接调用 `POST /api/maintenance/challenges` 分批回收过期原文档；鉴权、请求和统计字段见 [API：回收过期 Challenge](api.md#回收过期-challenge)。回收不删除消费回执、Passkey 凭证、用户数据或其它锁。
 
 ## 原生定时清理
 

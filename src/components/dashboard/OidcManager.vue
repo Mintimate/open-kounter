@@ -1,5 +1,6 @@
 <script setup>
 import { onMounted, ref } from 'vue'
+
 import ConfirmModal from '../common/ConfirmModal.vue'
 
 const props = defineProps(['token'])
@@ -100,7 +101,7 @@ const formatDate = (ts) => {
 
 <template>
   <!-- 仅在 OIDC 已配置时显示 -->
-  <div v-if="oidcConfigured" class="bg-dark-800 rounded-xl border border-dark-700 shadow-sm p-4">
+  <div v-if="oidcConfigured" class="surface-card p-5">
     <div class="flex items-center justify-between mb-1">
       <h3 class="text-base font-semibold text-white">OIDC 登录</h3>
       <div v-if="oidcBound" class="px-2 py-0.5 bg-green-500/10 border border-green-500/20 rounded text-green-400 text-xs flex items-center gap-1">
@@ -109,16 +110,16 @@ const formatDate = (ts) => {
         </svg>
         已绑定
       </div>
-      <div v-else class="px-2 py-0.5 bg-gray-500/10 border border-gray-500/20 rounded text-gray-400 text-xs">
+      <div v-else class="px-2 py-0.5 bg-dark-700/60 border border-dark-600/60 rounded text-gray-400 text-xs">
         未绑定
       </div>
     </div>
     <p class="text-xs text-gray-500 mb-3">通过 OIDC 身份提供商快速登录</p>
 
-    <div class="space-y-2">
+    <div class="space-y-3">
       <!-- 已绑定状态 -->
       <template v-if="oidcBound">
-        <div class="p-2.5 bg-dark-900 rounded-lg border border-dark-700 space-y-1.5">
+        <div class="surface-subcard p-3 space-y-1.5">
           <div v-if="boundName" class="flex items-center gap-2 text-xs">
             <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
@@ -165,8 +166,8 @@ const formatDate = (ts) => {
 
       <!-- 未绑定状态 -->
       <template v-else>
-        <div class="bg-blue-500/10 border-l-2 border-blue-500 p-2">
-          <p class="text-xs text-blue-200 leading-relaxed">
+        <div class="rounded-lg border border-primary/20 bg-primary/10 px-3 py-2">
+          <p class="text-xs text-primary leading-relaxed">
             绑定后可使用 OIDC 身份提供商登录，无需输入 Token。
           </p>
         </div>
@@ -176,7 +177,7 @@ const formatDate = (ts) => {
           :disabled="loading"
           class="button-secondary button-compact w-full"
         >
-          <svg v-if="loading" class="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+          <svg v-if="loading" class="animate-spin h-4 w-4 text-current" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
           </svg>

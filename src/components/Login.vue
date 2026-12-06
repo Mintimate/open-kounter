@@ -1,6 +1,8 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
+import CounterLoader from './common/CounterLoader.vue'
+
 import { createPasskeyCeremony } from '../utils/passkeyCeremony.js'
 import { requestJson } from '../utils/requestJson.js'
 
@@ -18,8 +20,21 @@ const oidcLoginEnabled = ref(false)
 const passkeyLoginEnabled = ref(false)
 const checkingStatus = ref(true)
 const statusMessage = ref('')
+const logoBouncing = ref(false)
 const lifecycleController = new AbortController()
 let statusController = null
+let logoBounceTimer = null
+
+const triggerLogoBounce = () => {
+  logoBouncing.value = false
+  clearTimeout(logoBounceTimer)
+  logoBounceTimer = setTimeout(() => {
+    logoBouncing.value = true
+    logoBounceTimer = setTimeout(() => {
+      logoBouncing.value = false
+    }, 520)
+  }, 10)
+}
 
 const checkLoginStatus = async () => {
   if (loading.value || migrationLoading.value || lifecycleController.signal.aborted) return
@@ -83,6 +98,7 @@ onMounted(checkLoginStatus)
 onBeforeUnmount(() => {
   lifecycleController.abort()
   statusController?.abort()
+  clearTimeout(logoBounceTimer)
 })
 
 const handleSubmit = async () => {
@@ -266,41 +282,30 @@ function base64URLDecode(base64url) {
 <template>
   <div class="w-full max-w-md">
     <!-- Logo/Brand Section -->
-    <div class="text-center mb-10">
-      <div class="relative inline-block group mb-6 logo-container">
-        <!-- 灵动光晕特效 (Safari compatible) -->
-        <div class="glow-wrapper">
-          <div class="glow-effect glow-outer"></div>
-          <div class="glow-effect glow-inner"></div>
-        </div>
-        
-        <!-- Logo 主体 (无边界) -->
-        <div class="relative inline-flex items-center justify-center w-32 h-32">
-          <img src="/favicon.png" alt="Logo" class="w-28 h-28 object-contain drop-shadow-2xl transform-gpu group-hover:scale-110 group-hover:rotate-6 transition-all duration-500 ease-out-back" />
-        </div>
+    <div class="text-center mb-8">
+      <div class="relative inline-flex items-center justify-center mb-5">
+        <img
+          src="/favicon.svg"
+          alt="Logo"
+          class="logo-jelly motion-reduce:animate-none w-20 h-20 rounded-2xl object-contain"
+          :class="{ 'is-jelly-pop': logoBouncing }"
+          @click="triggerLogoBounce"
+        />
       </div>
 
       <h1 class="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-primary to-primary-dark mb-2">
         Open Kounter
       </h1>
-      <p class="text-gray-400 mb-8">
+      <p class="text-gray-400">
         强一致 Blob 计数，简单可视化 <span class="mx-2 text-gray-600">|</span> {{ isInitialized === false ? '系统初始化' : '欢迎回来' }}
       </p>
     </div>
 
     <!-- Card -->
-    <div class="bg-dark-800/50 backdrop-blur-xl rounded-2xl shadow-2xl border border-dark-700/50 p-8 relative overflow-hidden group min-h-[320px] flex flex-col justify-center">
-      <!-- Decorative gradient blob -->
-      <div class="absolute -top-24 -right-24 w-48 h-48 bg-primary/10 rounded-full blur-3xl group-hover:bg-primary/20 transition-colors duration-500"></div>
-      
+    <div class="surface-card p-8 relative overflow-hidden min-h-[320px] flex flex-col justify-center">
       <!-- Loading State -->
-      <div v-if="checkingStatus" class="flex flex-col items-center justify-center space-y-6 animate-fade-in z-10">
-        <div class="flex space-x-3">
-          <div class="w-3.5 h-3.5 bg-primary rounded-full animate-bounce shadow-lg shadow-primary/50" style="animation-delay: -0.3s"></div>
-          <div class="w-3.5 h-3.5 bg-primary-hover rounded-full animate-bounce shadow-lg shadow-primary-hover/50" style="animation-delay: -0.15s"></div>
-          <div class="w-3.5 h-3.5 bg-primary/70 rounded-full animate-bounce shadow-lg shadow-primary/40"></div>
-        </div>
-        <p class="text-sm font-medium text-gray-400 tracking-wider">正在检测登录环境...</p>
+      <div v-if="checkingStatus" class="flex flex-col items-center justify-center py-6 animate-fade-in">
+        <CounterLoader label="正在检测登录环境..." />
       </div>
 
       <div v-else class="relative space-y-6 animate-fade-in">
@@ -327,74 +332,102 @@ function base64URLDecode(base64url) {
         </div>
         
         <button 
+          type="button"
           @click="handleSubmit" 
           :disabled="loading || migrationLoading"
-          class="w-full py-3.5 bg-gradient-to-r from-primary to-primary-dark hover:from-primary-hover hover:to-primary text-on-accent font-bold rounded-xl shadow-lg shadow-primary/25 hover:shadow-primary/40 transform hover:-translate-y-0.5 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none flex items-center justify-center gap-2"
+          class="tactile-primary-btn group w-full h-11 px-4 rounded-xl border border-content-strong bg-content-strong hover:opacity-90 hover:-translate-y-0.5 text-dark-800 text-sm font-semibold tracking-wide active:scale-[0.97] active:translate-y-px transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none flex items-center justify-center gap-2"
         >
-          <svg v-if="loading" class="animate-spin h-5 w-5 text-on-accent" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+          <svg v-if="loading" class="animate-spin h-4 w-4 text-current" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
           </svg>
           <span>{{ loading ? '验证中...' : (isInitialized === false ? '设置并登录' : '立即登录') }}</span>
-          <svg v-if="!loading" xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3" />
+          <svg v-if="!loading" xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6" />
           </svg>
         </button>
 
         <button
           v-if="isInitialized === false && hasLegacyData"
+          type="button"
           @click="handleLegacyMigration"
           :disabled="loading || migrationLoading"
-          class="w-full py-3.5 bg-dark-700/50 hover:bg-dark-700 border border-emerald-500/30 hover:border-emerald-400 text-white font-medium rounded-xl shadow-lg hover:shadow-emerald-500/20 transform hover:-translate-y-0.5 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none flex items-center justify-center gap-2"
+          class="tactile-auth-btn group w-full h-11 px-3.5 rounded-xl border border-emerald-500/40 border-b-2 bg-dark-900/40 hover:bg-control-hover text-sm font-medium text-gray-200 active:translate-y-px active:border-b transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-between gap-3"
         >
-          <svg v-if="migrationLoading" class="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+          <span class="flex items-center gap-2.5">
+            <span class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-emerald-300">
+              <svg v-if="migrationLoading" class="animate-spin h-4 w-4 text-current" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+              </svg>
+              <svg v-else xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h10" />
+              </svg>
+            </span>
+            <span>{{ migrationLoading ? '迁移中...' : '从旧 KV 迁移到 Blob' }}</span>
+          </span>
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-gray-500 group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-all" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
           </svg>
-          <svg v-else xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-emerald-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h10" />
-          </svg>
-          <span>{{ migrationLoading ? '迁移中...' : '从旧 KV 迁移到 Blob' }}</span>
         </button>
 
         <p v-if="isInitialized === false && hasLegacyData" class="text-xs text-emerald-300/80 text-center leading-relaxed">
           检测到旧 KV 数据，可直接使用现有 Token 迁移到 Blob 并完成初始化。
         </p>
 
-        <!-- Passkey 登录 -->
+        <!-- 其他登录方式 -->
         <div v-if="isInitialized && (passkeyLoginEnabled || oidcLoginEnabled)" class="relative">
           <div class="absolute inset-0 flex items-center">
-            <div class="w-full border-t border-dark-600"></div>
+            <div class="w-full border-t border-dark-700"></div>
           </div>
-          <div class="relative flex justify-center text-xs uppercase">
-            <span class="bg-dark-800 px-2 text-gray-500">或</span>
+          <div class="relative flex justify-center text-xs">
+            <span class="bg-dark-800 px-2.5 text-gray-500">或使用快捷认证</span>
           </div>
         </div>
 
-        <button 
-          v-if="isInitialized && passkeyLoginEnabled"
-          @click="handlePasskeyLogin" 
-          :disabled="loading"
-          class="w-full py-3.5 bg-dark-700/50 hover:bg-dark-700 border border-dark-600 hover:border-green-500/50 text-white font-medium rounded-xl shadow-lg hover:shadow-green-500/20 transform hover:-translate-y-0.5 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none flex items-center justify-center gap-2"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-          </svg>
-          <span>使用 Passkey 登录</span>
-        </button>
+        <div v-if="isInitialized && (passkeyLoginEnabled || oidcLoginEnabled)" class="space-y-2.5">
+          <!-- Passkey 登录 -->
+          <button 
+            v-if="passkeyLoginEnabled"
+            type="button"
+            @click="handlePasskeyLogin" 
+            :disabled="loading"
+            class="tactile-auth-btn group w-full h-11 px-3.5 rounded-xl border border-control-border border-b-2 bg-dark-900/40 hover:bg-control-hover hover:border-control-border-hover hover:-translate-y-0.5 text-sm font-medium text-gray-200 active:scale-[0.98] active:translate-y-px active:border-b transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-between gap-3"
+          >
+            <span class="flex items-center gap-2.5">
+              <span class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-green-500/20 bg-green-500/10 text-green-400">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                </svg>
+              </span>
+              <span>使用 Passkey 登录</span>
+            </span>
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-gray-500 group-hover:text-green-400 group-hover:translate-x-0.5 transition-all" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
 
-        <!-- OIDC 登录 -->
-        <button 
-          v-if="isInitialized && oidcLoginEnabled"
-          @click="handleOidcLogin" 
-          :disabled="loading"
-          class="w-full py-3.5 bg-dark-700/50 hover:bg-dark-700 border border-dark-600 hover:border-blue-500/50 text-white font-medium rounded-xl shadow-lg hover:shadow-blue-500/20 transform hover:-translate-y-0.5 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none flex items-center justify-center gap-2"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-blue-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" />
-          </svg>
-          <span>使用 OIDC 登录</span>
-        </button>
+          <!-- OIDC 登录 -->
+          <button 
+            v-if="oidcLoginEnabled"
+            type="button"
+            @click="handleOidcLogin" 
+            :disabled="loading"
+            class="tactile-auth-btn group w-full h-11 px-3.5 rounded-xl border border-control-border border-b-2 bg-dark-900/40 hover:bg-control-hover hover:border-control-border-hover hover:-translate-y-0.5 text-sm font-medium text-gray-200 active:scale-[0.98] active:translate-y-px active:border-b transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-between gap-3"
+          >
+            <span class="flex items-center gap-2.5">
+              <span class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 text-primary">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" />
+                </svg>
+              </span>
+              <span>使用 OIDC 登录</span>
+            </span>
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-gray-500 group-hover:text-primary group-hover:translate-x-0.5 transition-all" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
+        </div>
         
         <div 
           v-if="message"
@@ -422,11 +455,11 @@ function base64URLDecode(base64url) {
 
 <style scoped>
 .animate-fade-in {
-  animation: fadeIn 0.3s ease-out;
+  animation: fadeIn 0.25s ease-out;
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; transform: translateY(-10px); }
+  from { opacity: 0; transform: translateY(-6px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -434,64 +467,13 @@ function base64URLDecode(base64url) {
   transition-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-/* Safari compatible glow effect */
-.logo-container {
-  isolation: isolate;
-  -webkit-backface-visibility: hidden;
-  backface-visibility: hidden;
+.tactile-primary-btn {
+  transition-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-dark-800) 14%, transparent);
 }
 
-.glow-wrapper {
-  position: absolute;
-  inset: 0;
-  border-radius: 9999px;
-  overflow: hidden;
-  -webkit-backface-visibility: hidden;
-  backface-visibility: hidden;
-}
-
-.glow-effect {
-  position: absolute;
-  border-radius: 9999px;
-  transition: opacity 0.5s;
-  will-change: opacity;
-  transform: translate3d(0, 0, 0);
-  -webkit-transform: translate3d(0, 0, 0);
-  -webkit-backface-visibility: hidden;
-  backface-visibility: hidden;
-}
-
-.glow-outer {
-  inset: -0.75rem;
-  background: linear-gradient(
-    to right,
-    var(--color-primary),
-    var(--color-primary-hover),
-    var(--color-primary-dark)
-  );
-  filter: blur(24px);
-  -webkit-filter: blur(24px);
-  opacity: 0.3;
-}
-
-.glow-inner {
-  inset: -0.25rem;
-  background: linear-gradient(
-    to right,
-    color-mix(in srgb, var(--color-primary) 40%, transparent),
-    color-mix(in srgb, var(--color-primary-hover) 40%, transparent),
-    color-mix(in srgb, var(--color-primary-dark) 40%, transparent)
-  );
-  filter: blur(12px);
-  -webkit-filter: blur(12px);
-  opacity: 0;
-}
-
-.group:hover .glow-outer {
-  opacity: 0.6;
-}
-
-.group:hover .glow-inner {
-  opacity: 0.5;
+.tactile-auth-btn {
+  transition-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-content-strong) 8%, transparent);
 }
 </style>

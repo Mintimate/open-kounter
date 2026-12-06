@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import CounterLoader from './components/common/CounterLoader.vue'
 import ThemeSwitcher from './components/common/ThemeSwitcher.vue'
 
 import { applyThemeMode, getStoredThemeMode, saveThemeMode } from './theme.js'
@@ -18,8 +19,21 @@ const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
 
 const oidcMessage = ref('')
 const authMessage = ref('')
+const logoBouncing = ref(false)
 const lifecycleController = new AbortController()
 let tokenCheckController = null
+let logoBounceTimer = null
+
+const triggerLogoBounce = () => {
+  logoBouncing.value = false
+  clearTimeout(logoBounceTimer)
+  logoBounceTimer = setTimeout(() => {
+    logoBouncing.value = true
+    logoBounceTimer = setTimeout(() => {
+      logoBouncing.value = false
+    }, 520)
+  }, 10)
+}
 
 const setThemeMode = (mode) => {
   themeMode.value = mode
@@ -153,33 +167,32 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   lifecycleController.abort()
   tokenCheckController?.abort()
+  clearTimeout(logoBounceTimer)
   systemThemeQuery.removeEventListener('change', handleSystemThemeChange)
 })
 </script>
 
 <template>
-  <div class="app-grid-background min-h-screen text-gray-200 font-sans selection:bg-primary selection:text-white">
+  <div class="app-grid-background flex min-h-screen flex-col text-gray-200 font-sans selection:bg-primary selection:text-white">
     <div v-if="!isLoading && (!isLoggedIn || isNotFoundPage)" class="fixed right-4 top-4 z-[60]">
       <ThemeSwitcher :model-value="themeMode" @update:model-value="setThemeMode" />
     </div>
 
-    <div v-if="isLoading" class="fixed inset-0 z-50 flex items-center justify-center bg-dark-900">
-      <div class="flex flex-col items-center gap-4">
-        <div class="w-12 h-12 border-4 border-primary/30 border-t-primary rounded-full animate-spin"></div>
-        <div class="text-gray-400 text-sm animate-pulse">Loading...</div>
-      </div>
+    <div v-if="isLoading" class="app-grid-background fixed inset-0 z-50 flex items-center justify-center">
+      <CounterLoader label="正在加载 Open Kounter..." />
     </div>
 
     <template v-else>
-      <header v-if="isLoggedIn && !isNotFoundPage" class="sticky top-0 z-40 bg-dark-800/80 backdrop-blur-xl border-b border-dark-700/50 shadow-lg shadow-dark-900/20">
+      <header v-if="isLoggedIn && !isNotFoundPage" class="sticky top-0 z-40 bg-dark-800/85 backdrop-blur-xl border-b border-dark-700/60">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div class="flex items-center gap-3 group cursor-default">
-            <div class="relative w-8 h-8">
-              <div class="absolute -inset-1 bg-gradient-to-r from-primary via-purple-500 to-blue-500 rounded-full blur-md opacity-20 group-hover:opacity-60 transition duration-500 animate-gradient-xy"></div>
-              <div class="relative w-8 h-8 flex items-center justify-center">
-                <img src="/favicon.png" alt="Logo" class="w-7 h-7 object-contain drop-shadow-lg transform group-hover:rotate-12 transition-transform duration-300" />
-              </div>
-            </div>
+            <img
+              src="/favicon.svg"
+              alt="Logo"
+              class="logo-jelly motion-reduce:animate-none w-8 h-8 rounded-lg object-contain"
+              :class="{ 'is-jelly-pop': logoBouncing }"
+              @click="triggerLogoBounce"
+            />
             <div class="flex flex-col items-start">
               <h1 class="text-lg font-bold text-white tracking-tight leading-none group-hover:text-transparent group-hover:bg-clip-text group-hover:bg-gradient-to-r group-hover:from-primary group-hover:to-purple-500 transition-all duration-300">
                 Open Kounter
@@ -203,7 +216,7 @@ onBeforeUnmount(() => {
         </div>
       </header>
       
-      <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <main class="w-full flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div v-if="authMessage && !isLoggedIn" role="status" class="mb-6 max-w-md mx-auto space-y-3 rounded-xl border border-amber-500/20 bg-amber-500/10 p-4 text-sm text-amber-400">
           <p>{{ authMessage }}</p>
           <button v-if="token" class="button-secondary button-compact" @click="verifyStoredToken">重试验证已保存的 Token</button>
@@ -238,23 +251,49 @@ onBeforeUnmount(() => {
         </router-view>
       </main>
 
-      <footer v-if="!isNotFoundPage" class="mt-auto text-center border-t border-dark-700/50 pt-8 pb-8 bg-dark-900/50 backdrop-blur-sm">
-        <div class="flex justify-center items-center gap-6 mb-4">
-          <a href="https://github.com/Mintimate/open-kounter" target="_blank" class="flex items-center text-sm font-medium text-gray-400 hover:text-primary transition-colors">
-            <svg class="w-4 h-4 mr-2" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" clip-rule="evenodd" /></svg>
-            GitHub
-          </a>
-          <span class="text-dark-600">|</span>
-          <a href="https://cnb.cool/Mintimate/tool-forge/open-kounter" target="_blank" class="flex items-center text-sm font-medium text-gray-400 hover:text-primary transition-colors">
-            <svg class="w-4 h-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" /></svg>
-            CNB
-          </a>
+      <footer v-if="!isNotFoundPage" class="mt-auto border-t border-dark-700/50 bg-dark-800/75 backdrop-blur-xl">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col items-center justify-between gap-3 sm:flex-row">
+          <div class="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs text-gray-500 sm:justify-start">
+            <span class="inline-flex items-center gap-1.5 font-semibold text-gray-300">
+              <img src="/favicon.svg" alt="" class="h-4 w-4 rounded object-contain" aria-hidden="true" />
+              Open Kounter
+            </span>
+            <span class="text-dark-600" aria-hidden="true">·</span>
+            <span>
+              Designed by
+              <a href="https://www.mintimate.cn" target="_blank" rel="noopener noreferrer" class="font-medium text-gray-400 hover:text-primary transition-colors">Mintimate</a>
+            </span>
+            <span class="text-dark-600" aria-hidden="true">·</span>
+            <span>Powered by EdgeOne Makers</span>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <a
+              href="https://github.com/Mintimate/open-kounter"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1.5 rounded-md border border-control-border bg-control px-2.5 py-1 text-xs font-medium text-gray-400 transition-colors hover:border-control-border-hover hover:bg-control-hover hover:text-primary"
+            >
+              <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" clip-rule="evenodd" /></svg>
+              <span>GitHub</span>
+            </a>
+            <a
+              href="https://cnb.cool/Mintimate/tool-forge/open-kounter"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1.5 rounded-md border border-control-border bg-control px-2.5 py-1 text-xs font-medium text-gray-400 transition-colors hover:border-control-border-hover hover:bg-control-hover hover:text-primary"
+            >
+              <svg class="w-3.5 h-3.5" viewBox="0 0 320 320" fill="currentColor" aria-hidden="true">
+                <path d="M228.906 40.2412C229.882 37.5108 228.906 34.3903 226.759 32.44C219.342 26.004 200.799 12.3519 173.082 10.4016C141.852 8.06121 122.528 16.4475 112.769 22.6885C108.474 25.4189 108.279 31.4649 112.183 34.3903L191.625 96.2149C198.652 101.676 208.997 98.5553 211.729 90.169L228.711 40.2412H228.906Z" />
+                <path d="M32.9381 223.564C29.6199 225.71 28.2536 229.805 29.2295 233.511C32.1573 244.432 41.3312 266.861 66.9009 287.534C92.4706 308.012 122.725 310.353 135.607 309.963C139.511 309.963 142.829 307.427 144 303.722L194.945 142.627C198.653 130.925 185.576 121.173 175.426 127.999L32.9381 223.564Z" />
+                <path d="M70.2169 53.4955C67.6794 52.5203 64.9468 52.7153 62.6045 53.8855C53.2355 58.9563 29.032 74.7538 16.54 107.324C6.78054 132.288 10.0987 159.982 12.8314 173.439C13.6121 177.925 18.2967 180.46 22.5908 178.705L175.424 119.026C186.354 114.735 186.354 99.3276 175.424 95.0369L70.2169 53.4955Z" />
+                <path d="M297.03 168.968C301.519 171.893 307.57 169.358 308.351 164.092C310.303 150.05 312.06 125.866 304.057 107.338C293.321 82.9591 274.974 67.7468 266.19 61.7008C263.458 59.7505 259.749 59.9456 257.212 62.2859L218.564 96.4162C212.318 102.072 212.904 112.019 219.931 116.699L297.03 168.968Z" />
+                <path d="M189.089 299.428C188.699 303.914 192.603 307.814 197.092 307.229C211.731 305.669 241.79 299.818 264.237 278.365C286.098 257.496 293.32 232.728 295.272 222.781C295.858 220.051 295.272 217.32 293.515 215.175L225.98 131.897C218.758 122.925 204.119 127.411 203.143 138.918L189.089 299.233V299.428Z" />
+              </svg>
+              <span>CNB</span>
+            </a>
+          </div>
         </div>
-        <p class="text-sm text-gray-500">
-          Designed by <a href="https://www.mintimate.cn" target="_blank" class="font-medium text-gray-400 hover:text-primary transition-colors">Mintimate</a>
-          <span class="mx-2">·</span>
-          Powered by EdgeOne Makers
-        </p>
       </footer>
     </template>
   </div>

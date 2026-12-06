@@ -93,12 +93,38 @@ const confirmDelete = async () => {
     showDeleteModal.value = false
   }
 }
+
+const numberFormatter = new Intl.NumberFormat('zh-CN')
+
+const formatFieldLabel = (key) => {
+  const labels = {
+    target: 'Target Key',
+    time: '当前计数',
+    created_at: '创建时间',
+    updated_at: '更新时间',
+    deleted: '状态'
+  }
+  return labels[key] || key
+}
+
+const formatFieldValue = (key, val) => {
+  if (key === 'created_at' || key === 'updated_at') {
+    return val ? new Date(val).toLocaleString('zh-CN') : '-'
+  }
+  if (key === 'time') {
+    return numberFormatter.format(Number(val) || 0)
+  }
+  if (key === 'deleted') {
+    return val ? '已删除' : '-'
+  }
+  return typeof val === 'object' ? JSON.stringify(val) : val
+}
 </script>
 
 <template>
-  <div class="bg-dark-800 rounded-xl border border-dark-700 shadow-sm p-4">
+  <div class="surface-card p-5">
     <h3 class="text-base font-semibold text-white mb-1">管理单个计数器</h3>
-    <p class="text-xs text-gray-500 mb-3">查询、修改或删除指定 Key</p>
+    <p class="text-xs text-gray-500 mb-3">按完整 Target Key 精确查询、创建、修改或删除</p>
     
     <div class="space-y-2">
       <div>
@@ -150,10 +176,10 @@ const confirmDelete = async () => {
         </button>
       </div>
 
-      <div v-if="result" class="mt-2 bg-dark-900 rounded-lg border border-dark-700 overflow-hidden text-left">
-        <div v-for="(val, key) in result" :key="key" class="flex px-3 py-2 border-b border-dark-800 last:border-0">
-          <span class="text-xs text-gray-500 w-24 shrink-0 font-medium truncate" :title="key">{{ key }}</span>
-          <span class="text-xs text-green-400 font-mono break-all">{{ typeof val === 'object' ? JSON.stringify(val) : val }}</span>
+      <div v-if="result" class="mt-2 surface-subcard overflow-hidden text-left divide-y divide-dark-700/50">
+        <div v-for="(val, key) in result" :key="key" class="flex items-center justify-between gap-3 px-3 py-2">
+          <span class="text-xs text-gray-500 shrink-0 font-medium" :title="key">{{ formatFieldLabel(key) }}</span>
+          <span class="text-xs text-green-400 font-mono tabular-nums break-all text-right">{{ formatFieldValue(key, val) }}</span>
         </div>
       </div>
 
