@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="speedArc" x1="10" y1="50" x2="54" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1d4ed8" />
+      <stop offset="58%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+    <linearGradient id="coreBlob" x1="18" y1="46" x2="48" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1d4ed8" />
+      <stop offset="100%" stop-color="#3b82f6" />
+    </linearGradient>
+  </defs>
+
+  <!-- 饱满无白边圆角深色底板 -->
+  <rect x="0" y="0" width="64" height="64" rx="16" fill="#111827" />
+
+  <!-- 蓝青主调极速开放环（Open 开口 + 速度仪表盘轨迹） -->
+  <path
+    d="M46.5 14.2A22.5 22.5 0 1 0 51.8 43"
+    stroke="url(#speedArc)"
+    stroke-width="4.2"
+    stroke-linecap="round"
+  />
+
+  <!-- 开口处速度尾迹（内层轻暖橙点睛 + 外层淡蓝青余韵） -->
+  <path
+    d="M52.8 21.8A22.5 22.5 0 0 1 54.4 29.8"
+    stroke="#fb923c"
+    stroke-opacity="0.9"
+    stroke-width="2.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M55.8 20.2A26 26 0 0 1 57.6 28.4"
+    stroke="#38bdf8"
+    stroke-opacity="0.4"
+    stroke-width="2"
+    stroke-linecap="round"
+  />
+
+  <!-- 边缘节点（右上极速头节点用暖橙点睛，其余保持清爽蓝白） -->
+  <circle cx="46.5" cy="14.2" r="3.4" fill="#f97316" stroke="#111827" stroke-width="1.5" />
+  <circle cx="51.8" cy="43" r="3.2" fill="#38bdf8" stroke="#111827" stroke-width="1.5" />
+  <circle cx="11.8" cy="23.5" r="2.9" fill="#ffffff" stroke="#111827" stroke-width="1.4" />
+
+  <!-- 前倾流线型 Blob 动感核心 -->
+  <path
+    d="M19 34.5C17.8 25.3 25.5 17.8 35 18.6C43.2 19.3 47.8 26.2 46.2 34.6C44.6 43 36.8 47.6 28.2 46.5C22.1 45.7 19.8 40.5 19 34.5Z"
+    fill="url(#coreBlob)"
+  />
+
+  <!-- 居中速度斜切计数符号 +1 -->
+  <g transform="translate(-0.8 -0.5) skewX(-10)" transform-origin="32 32">
+    <path
+      d="M22.2 33H30.8M26.5 28.7V37.3"
+      stroke="#ffffff"
+      stroke-width="3.2"
+      stroke-linecap="round"
+    />
+    <path
+      d="M34.8 29.6L38.4 26.2V39.2M34.8 39.2H42"
+      stroke="#ffffff"
+      stroke-width="3.2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </g>
+</svg>
