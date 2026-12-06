@@ -55,7 +55,7 @@ export function normalizeSystemState(state) {
 
 export async function readJson(store, key) {
   const value = await store.get(key, { type: 'json', consistency: STRONG_CONSISTENCY })
-  return value || null
+  return value ?? null
 }
 
 export async function writeJson(store, key, value, options) {
@@ -71,18 +71,22 @@ export async function loadSystemState(store) {
   return normalizeSystemState(state)
 }
 
-export async function saveSystemState(store, state) {
+export async function saveSystemState(store, state, options) {
   const normalized = normalizeSystemState(state)
-  await writeJson(store, SYSTEM_STATE_KEY, normalized)
+  await writeJson(store, SYSTEM_STATE_KEY, normalized, options)
   return normalized
 }
 
 export async function updateSystemState(store, updater) {
   return withBlobLock(store, `${LOCKS_PREFIX}system-state.json`, async () => {
-    const current = await loadSystemState(store)
-    const next = normalizeSystemState(await updater(current))
-    await saveSystemState(store, next)
-    return next
+    let stored = await readJson(store, SYSTEM_STATE_KEY)
+    if (stored === null) {
+      // Recover a transient 404 before computing the update.
+      stored = await readJson(store, SYSTEM_STATE_KEY)
+    }
+    const next = normalizeSystemState(await updater(normalizeSystemState(stored)))
+    // A conditional create also protects an existing document if both reads missed it.
+    return saveSystemState(store, next, { onlyIfNew: stored === null })
   })
 }
 
@@ -216,16 +220,22 @@ export async function loadCountersDocument(store) {
   return createEmptyCountersDocument()
 }
 
-export async function saveCountersDocument(store, document) {
+export async function saveCountersDocument(store, document, options) {
   const normalized = normalizeCountersDocument(document)
-  await writeJson(store, COUNTERS_DOC_KEY, normalized)
+  await writeJson(store, COUNTERS_DOC_KEY, normalized, options)
   return normalized
 }
 
 export async function updateCountersDocument(store, updater) {
   return withBlobLock(store, `${LOCKS_PREFIX}counters-document.json`, async () => {
-    const current = normalizeCountersDocument((await readJson(store, COUNTERS_DOC_KEY)) || createEmptyCountersDocument())
-    return saveCountersDocument(store, await updater(current))
+    let stored = await readJson(store, COUNTERS_DOC_KEY)
+    if (stored === null) {
+      // Recover a transient 404 before computing the update.
+      stored = await readJson(store, COUNTERS_DOC_KEY)
+    }
+    const next = await updater(normalizeCountersDocument(stored))
+    // A conditional create also protects an existing document if both reads missed it.
+    return saveCountersDocument(store, next, { onlyIfNew: stored === null })
   })
 }
 
@@ -394,12 +404,14 @@ export async function replaceAllCounterRecords(store, counters, daily) {
   const items = validateCounterImport(counters)
   const normalizedDaily = validateDailyImport(daily)
 
-  const document = await updateCountersDocument(store, () => ({
-    items,
-    daily: normalizedDaily,
-    updatedAt: Date.now(),
-    version: '2.1'
-  }))
+  const document = await withBlobLock(store, `${LOCKS_PREFIX}counters-document.json`, () =>
+    saveCountersDocument(store, {
+      items,
+      daily: normalizedDaily,
+      updatedAt: Date.now(),
+      version: '2.1'
+    })
+  )
 
   return Object.keys(document.items).length
 }

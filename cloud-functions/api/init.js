@@ -40,9 +40,10 @@ export async function onRequest(context) {
         throw new Error('Missing token')
       }
 
+      const migrationOptions = { requireUninitialized: !isInitialized }
       const result = legacyBundle
-        ? await importLegacyBundle(store, env, legacyBundle)
-        : await migrateFromLegacy(request, env, store, migrationToken)
+        ? await importLegacyBundle(store, env, legacyBundle, migrationOptions)
+        : await migrateFromLegacy(request, env, store, migrationToken, migrationOptions)
       return jsonResponse(request, {
         code: RES_CODE.SUCCESS,
         data: result
@@ -54,37 +55,39 @@ export async function onRequest(context) {
       throw new Error('Missing token')
     }
 
-    if (state.token) {
-      if (env.ADMIN_TOKEN && state.token !== env.ADMIN_TOKEN) {
-        await updateSystemState(store, (current) => ({
-          ...current,
-          token: env.ADMIN_TOKEN,
-          initializedAt: current.initializedAt || Date.now(),
-          updatedAt: Date.now()
-        }))
-
-        return jsonResponse(request, {
-          code: RES_CODE.SUCCESS,
-          data: { message: 'Token synced with ADMIN_TOKEN' }
-        })
-      }
-
+    if (state.token && (!env.ADMIN_TOKEN || state.token === env.ADMIN_TOKEN)) {
       return jsonResponse(request, {
         code: RES_CODE.FAIL,
         message: 'Already initialized'
       })
     }
 
-    await updateSystemState(store, (current) => ({
-      ...current,
-      token: initToken,
-      initializedAt: current.initializedAt || Date.now(),
-      updatedAt: Date.now()
-    }))
+    let syncedAdminToken = false
+    await updateSystemState(store, (current) => {
+      if (current.token) {
+        if (env.ADMIN_TOKEN && current.token !== env.ADMIN_TOKEN) {
+          syncedAdminToken = true
+          return {
+            ...current,
+            token: env.ADMIN_TOKEN,
+            initializedAt: current.initializedAt || Date.now(),
+            updatedAt: Date.now()
+          }
+        }
+        throw new Error('Already initialized')
+      }
+
+      return {
+        ...current,
+        token: initToken,
+        initializedAt: current.initializedAt || Date.now(),
+        updatedAt: Date.now()
+      }
+    })
 
     return jsonResponse(request, {
       code: RES_CODE.SUCCESS,
-      data: { message: 'Initialized successfully' }
+      data: { message: syncedAdminToken ? 'Token synced with ADMIN_TOKEN' : 'Initialized successfully' }
     })
   } catch (error) {
     return jsonResponse(request, {

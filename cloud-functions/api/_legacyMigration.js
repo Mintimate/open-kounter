@@ -2,14 +2,12 @@ import {
   deleteJson,
   getStoragePrefixes,
   legacyMigrationLockKey,
-  loadSystemState,
-  normalizeSystemState,
   passkeyChallengeKey,
   passkeyCredentialKey,
   passkeyManagementTokenKey,
   passkeyUserKey,
   replaceAllCounterRecords,
-  saveSystemState,
+  updateSystemState,
   validateCounterImport,
   withBlobLock,
   writeJson
@@ -18,9 +16,9 @@ import {
 const LEGACY_CHALLENGE_TTL_MS = 5 * 60 * 1000
 const LEGACY_MANAGEMENT_TOKEN_TTL_MS = 5 * 60 * 1000
 
-export async function migrateFromLegacy(request, env, store, token) {
+export async function migrateFromLegacy(request, env, store, token, options) {
   const bundle = await fetchLegacyBundle(request, token)
-  return importLegacyBundle(store, env, bundle)
+  return importLegacyBundle(store, env, bundle, options)
 }
 
 export async function fetchLegacyBundle(request, token) {
@@ -51,17 +49,9 @@ export async function fetchLegacyBundle(request, token) {
   return payload.data
 }
 
-export async function importLegacyBundle(store, env, bundle) {
+export async function importLegacyBundle(store, env, bundle, options = {}) {
   validateCounterImport(bundle?.counters)
   return withBlobLock(store, legacyMigrationLockKey(), async () => {
-    const prefixes = getStoragePrefixes()
-    const [deletedUsers, deletedCredentials, deletedChallenges, deletedManagementTokens] = await Promise.all([
-      deletePrefix(store, prefixes.passkeyUsers),
-      deletePrefix(store, prefixes.passkeyCredentials),
-      deletePrefix(store, prefixes.passkeyChallenges),
-      deletePrefix(store, prefixes.passkeyManagementTokens)
-    ])
-
     const counters = bundle?.counters && typeof bundle.counters === 'object' ? bundle.counters : {}
     const passkey = bundle?.passkey && typeof bundle.passkey === 'object' ? bundle.passkey : {}
     const users = passkey.users && typeof passkey.users === 'object' ? passkey.users : {}
@@ -70,17 +60,27 @@ export async function importLegacyBundle(store, env, bundle) {
     const managementTokens = passkey.managementTokens && typeof passkey.managementTokens === 'object' ? passkey.managementTokens : {}
 
     const now = Date.now()
-    const currentState = await loadSystemState(store)
-    const nextState = normalizeSystemState({
-      ...currentState,
-      token: env.ADMIN_TOKEN || bundle?.system?.token || currentState.token || null,
-      allowedDomains: Array.isArray(bundle?.system?.allowedDomains) ? bundle.system.allowedDomains : [],
-      initializedAt: currentState.initializedAt || now,
-      updatedAt: now,
-      version: '2.0'
+    await updateSystemState(store, (currentState) => {
+      if (options.requireUninitialized && (currentState.token || env.ADMIN_TOKEN)) {
+        throw new Error('Already initialized')
+      }
+      return {
+        ...currentState,
+        token: env.ADMIN_TOKEN || bundle?.system?.token || currentState.token || null,
+        allowedDomains: Array.isArray(bundle?.system?.allowedDomains) ? bundle.system.allowedDomains : [],
+        initializedAt: currentState.initializedAt || now,
+        updatedAt: now,
+        version: '2.0'
+      }
     })
 
-    await saveSystemState(store, nextState)
+    const prefixes = getStoragePrefixes()
+    const [deletedUsers, deletedCredentials, deletedChallenges, deletedManagementTokens] = await Promise.all([
+      deletePrefix(store, prefixes.passkeyUsers),
+      deletePrefix(store, prefixes.passkeyCredentials),
+      deletePrefix(store, prefixes.passkeyChallenges),
+      deletePrefix(store, prefixes.passkeyManagementTokens)
+    ])
 
     await replaceAllCounterRecords(store, counters)
 

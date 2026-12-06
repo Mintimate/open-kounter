@@ -95,16 +95,20 @@ async function getUser(store, userId) {
   return await readJson(store, passkeyUserKey(userId))
 }
 
-async function saveUser(store, user) {
-  await writeJson(store, passkeyUserKey(user.id), user)
+async function saveUser(store, user, options) {
+  await writeJson(store, passkeyUserKey(user.id), user, options)
 }
 
 async function updateUser(store, userId, updater) {
   return withBlobLock(store, passkeyUserLockKey(userId), async () => {
-    const current = await getUser(store, userId)
+    let current = await getUser(store, userId)
+    if (current === null) {
+      // Recover a transient 404 so registration options never reset existing credentials.
+      current = await getUser(store, userId)
+    }
     const next = await updater(current)
     if (next) {
-      await saveUser(store, next)
+      await saveUser(store, next, { onlyIfNew: current === null })
     }
     return next
   })
