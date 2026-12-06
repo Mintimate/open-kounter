@@ -1,6 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
+import BrandLogo from './common/BrandLogo.vue'
 import CounterLoader from './common/CounterLoader.vue'
 
 import { createPasskeyCeremony } from '../utils/passkeyCeremony.js'
@@ -20,21 +21,8 @@ const oidcLoginEnabled = ref(false)
 const passkeyLoginEnabled = ref(false)
 const checkingStatus = ref(true)
 const statusMessage = ref('')
-const logoBouncing = ref(false)
 const lifecycleController = new AbortController()
 let statusController = null
-let logoBounceTimer = null
-
-const triggerLogoBounce = () => {
-  logoBouncing.value = false
-  clearTimeout(logoBounceTimer)
-  logoBounceTimer = setTimeout(() => {
-    logoBouncing.value = true
-    logoBounceTimer = setTimeout(() => {
-      logoBouncing.value = false
-    }, 520)
-  }, 10)
-}
 
 const checkLoginStatus = async () => {
   if (loading.value || migrationLoading.value || lifecycleController.signal.aborted) return
@@ -98,7 +86,6 @@ onMounted(checkLoginStatus)
 onBeforeUnmount(() => {
   lifecycleController.abort()
   statusController?.abort()
-  clearTimeout(logoBounceTimer)
 })
 
 const handleSubmit = async () => {
@@ -284,13 +271,7 @@ function base64URLDecode(base64url) {
     <!-- Logo/Brand Section -->
     <div class="text-center mb-8">
       <div class="relative inline-flex items-center justify-center mb-5">
-        <img
-          src="/favicon.svg"
-          alt="Logo"
-          class="logo-jelly motion-reduce:animate-none w-20 h-20 rounded-2xl object-contain"
-          :class="{ 'is-jelly-pop': logoBouncing }"
-          @click="triggerLogoBounce"
-        />
+        <BrandLogo class="w-20 h-20" />
       </div>
 
       <h1 class="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-primary to-primary-dark mb-2">

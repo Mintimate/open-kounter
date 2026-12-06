@@ -31,7 +31,7 @@ function setupComponent(filename, { savedToken = '', search = '', nativeCredenti
     },
     setTimeout: (fn, delay) => { const id = ++timerId; timers.set(id, { fn, delay }); return id },
     clearTimeout: id => timers.delete(id),
-    ThemeSwitcher: {}, ConfirmModal: {}, CounterLoader: {},
+    BrandLogo: {}, ThemeSwitcher: {}, ConfirmModal: {}, CounterLoader: {},
     applyThemeMode() {}, getStoredThemeMode: () => 'system', saveThemeMode() {},
     useRoute: () => ({ name: 'Home' }),
     useRouter: () => ({ isReady: async () => {}, push() {} }),

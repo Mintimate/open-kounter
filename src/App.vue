@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import BrandLogo from './components/common/BrandLogo.vue'
 import CounterLoader from './components/common/CounterLoader.vue'
 import ThemeSwitcher from './components/common/ThemeSwitcher.vue'
 
@@ -19,21 +20,8 @@ const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
 
 const oidcMessage = ref('')
 const authMessage = ref('')
-const logoBouncing = ref(false)
 const lifecycleController = new AbortController()
 let tokenCheckController = null
-let logoBounceTimer = null
-
-const triggerLogoBounce = () => {
-  logoBouncing.value = false
-  clearTimeout(logoBounceTimer)
-  logoBounceTimer = setTimeout(() => {
-    logoBouncing.value = true
-    logoBounceTimer = setTimeout(() => {
-      logoBouncing.value = false
-    }, 520)
-  }, 10)
-}
 
 const setThemeMode = (mode) => {
   themeMode.value = mode
@@ -167,7 +155,6 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   lifecycleController.abort()
   tokenCheckController?.abort()
-  clearTimeout(logoBounceTimer)
   systemThemeQuery.removeEventListener('change', handleSystemThemeChange)
 })
 </script>
@@ -186,13 +173,7 @@ onBeforeUnmount(() => {
       <header v-if="isLoggedIn && !isNotFoundPage" class="sticky top-0 z-40 bg-dark-800/85 backdrop-blur-xl border-b border-dark-700/60">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div class="flex items-center gap-3 group cursor-default">
-            <img
-              src="/favicon.svg"
-              alt="Logo"
-              class="logo-jelly motion-reduce:animate-none w-8 h-8 rounded-lg object-contain"
-              :class="{ 'is-jelly-pop': logoBouncing }"
-              @click="triggerLogoBounce"
-            />
+            <BrandLogo class="w-8 h-8" />
             <div class="flex flex-col items-start">
               <h1 class="text-lg font-bold text-white tracking-tight leading-none group-hover:text-transparent group-hover:bg-clip-text group-hover:bg-gradient-to-r group-hover:from-primary group-hover:to-purple-500 transition-all duration-300">
                 Open Kounter
@@ -255,7 +236,7 @@ onBeforeUnmount(() => {
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col items-center justify-between gap-3 sm:flex-row">
           <div class="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs text-gray-500 sm:justify-start">
             <span class="inline-flex items-center gap-1.5 font-semibold text-gray-300">
-              <img src="/favicon.svg" alt="" class="h-4 w-4 rounded object-contain" aria-hidden="true" />
+              <BrandLogo class="h-4 w-4" :interactive="false" decorative />
               Open Kounter
             </span>
             <span class="text-dark-600" aria-hidden="true">·</span>
