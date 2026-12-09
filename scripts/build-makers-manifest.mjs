@@ -1,11 +1,13 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { babelParse } from '@vue/compiler-sfc'
 
+import { storageMode } from '../cloud-functions/api/_postgresRpc.js'
 import { createScheduledCleanupToken } from '../cloud-functions/api/_scheduledCleanupAuth.js'
+import { MIGRATION_NAME, readAppliedPostgresMigrations } from './postgres-migration-history.mjs'
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
 const HANDLERS = new Map([
@@ -16,8 +18,11 @@ const CLEANUP_NAME = 'passkey-challenge-cleanup'
 const CLEANUP_PATH = '/api/maintenance/challenges'
 const CONFIG_FIELDS = new Set([
   '$schema', 'buildCommand', 'installCommand', 'outputDirectory', 'nodeVersion', 'framework',
-  'cloudFunctions', 'headers', 'redirects', 'rewrites', 'schedules'
+  'cloudFunctions', 'integrations', 'headers', 'redirects', 'rewrites', 'schedules'
 ])
+const POSTGRES_UPLOAD = '.edgeone/postgres'
+const BLOB_MARKER = 'blob.txt'
+const CURRENT_MARKER = 'current.txt'
 
 function object(value, description) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid ${description}`)
@@ -35,6 +40,127 @@ function array(value, description) {
 }
 
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+// Inspect statement-level commands only. Function bodies and quoted SQL remain
+// opaque here; the original bytes, including comments, go into the upload.
+function topLevelSql(sql) {
+  const quoted = /--[^\r\n]*|\/\*|\b[Ee]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|(?<![\p{L}\p{N}_$])(?<tag>\$(?:[_\p{L}][_\p{L}\p{N}]*)?\$)[\s\S]*?\k<tag>/gu
+  let visible = ''
+  let previous = 0
+  for (let match; (match = quoted.exec(sql));) {
+    visible += sql.slice(previous, match.index)
+    if (match[0] === '/*') {
+      const delimiter = /\/\*|\*\//g
+      delimiter.lastIndex = quoted.lastIndex
+      let depth = 1
+      while (depth) {
+        const next = delimiter.exec(sql)
+        if (!next) throw new Error('Unclosed PostgreSQL migration comment')
+        depth += next[0] === '/*' ? 1 : -1
+      }
+      quoted.lastIndex = delimiter.lastIndex
+      visible += ' '
+    } else {
+      visible += match[0].startsWith('--') ? ' ' : '?'
+    }
+    previous = quoted.lastIndex
+  }
+  return visible + sql.slice(previous)
+}
+
+function postgresUploadFiles(root, integrations, mode, appliedMigrations) {
+  const files = new Map()
+  if (integrations !== undefined) fields(integrations, new Set(['postgres']), 'integrations')
+  if (integrations?.postgres === undefined) {
+    if (mode === 'postgresql') throw new Error('PostgreSQL storage requires integrations.postgres.migrations')
+    return files
+  }
+  fields(integrations.postgres, new Set(['migrations']), 'integrations.postgres')
+  if (integrations.postgres.migrations !== POSTGRES_UPLOAD) {
+    throw new Error('Invalid integrations.postgres.migrations path')
+  }
+  if (mode === 'blob') {
+    // The CLI archives files, so retain the declared directory without scheduling SQL.
+    files.set(BLOB_MARKER, 'Blob storage selected.\n')
+    return files
+  }
+  const source = path.join(root, 'db', 'migrations')
+  for (const directory of [path.dirname(source), source]) {
+    if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error('db/migrations and its parent must be regular directories')
+    }
+  }
+  const names = readdirSync(source).sort()
+  if (!names.length) throw new Error('No SQL migrations in db/migrations')
+  if (!Array.isArray(appliedMigrations) || appliedMigrations.length > names.length) {
+    throw new Error('PostgreSQL migration history does not match the repository')
+  }
+  for (const [index, name] of names.entries()) {
+    const filename = path.join(source, name)
+    if (!MIGRATION_NAME.test(name) || !lstatSync(filename).isFile()) {
+      throw new Error('Unexpected file in db/migrations (expected NNN-name.sql)')
+    }
+    if (index && names[index - 1].slice(0, 3) === name.slice(0, 3)) {
+      throw new Error('Duplicate PostgreSQL migration number: ' + name)
+    }
+    const bytes = readFileSync(filename)
+    const sql = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    if (sql.length > 10_000) throw new Error('PostgreSQL migration exceeds the 10000-character limit: ' + name)
+    const commands = topLevelSql(sql)
+    if (!/[^;\s]/u.test(commands)) throw new Error('Empty PostgreSQL migration: ' + name)
+    if (/(?:^|;)\s*(?:BEGIN\b|START\s+TRANSACTION\b|COMMIT\b|ROLLBACK\b|CREATE\s+EXTENSION\b|COPY\b)/i.test(commands)) {
+      throw new Error('Unsupported top-level command in PostgreSQL migration: ' + name)
+    }
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    if (index < appliedMigrations.length) {
+      const row = appliedMigrations[index]
+      if (row?.name !== name || row.sha256 !== sha256) {
+        throw new Error('PostgreSQL migration history differs at ' + name)
+      }
+      continue
+    }
+    // End the original statement even when the source ends with a line comment.
+    const separator = commands.trimEnd().endsWith(';') ? '\n' : '\n;\n'
+    const receipt = separator + "INSERT INTO public.open_kounter_schema_migrations (name, sha256) VALUES ('"
+      + name + "', '" + sha256 + "');\n"
+    if (sql.length + receipt.length > 10_000) {
+      throw new Error('PostgreSQL migration and receipt exceed the 10000-character limit: ' + name)
+    }
+    files.set(name, Buffer.concat([bytes, Buffer.from(receipt)]))
+  }
+  if (!files.size) files.set(CURRENT_MARKER, 'PostgreSQL migrations are current.\n')
+  return files
+}
+
+function writePrivateFile(filename, contents) {
+  const temporary = path.join(path.dirname(filename), '.build-' + randomUUID() + '.tmp')
+  try {
+    writeFileSync(temporary, contents, { flag: 'wx', mode: 0o600 })
+    renameSync(temporary, filename)
+  } finally {
+    if (existsSync(temporary)) unlinkSync(temporary)
+  }
+}
+
+function stagePostgresUpload(root, files) {
+  const directory = path.join(root, POSTGRES_UPLOAD)
+  const existing = lstatSync(directory, { throwIfNoEntry: false })
+  if (existing && !existing.isDirectory()) throw new Error('Private migrations path must be a regular directory')
+  if (!existing && !files.size) return
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const previous = readdirSync(directory, { withFileTypes: true })
+  for (const entry of previous) {
+    // The older packager also generated this marker in this private directory.
+    if (!entry.isFile() || !(entry.name.endsWith('.sql') || entry.name === BLOB_MARKER
+        || entry.name === CURRENT_MARKER || entry.name === 'baseline-009.txt')) {
+      throw new Error('Unexpected entry in private migrations directory')
+    }
+  }
+  for (const [name, bytes] of files) writePrivateFile(path.join(directory, name), bytes)
+  for (const { name } of previous) {
+    if (!files.has(name)) unlinkSync(path.join(directory, name))
+  }
+}
 
 function handlerMethods(source, filename) {
   let ast
@@ -124,7 +250,7 @@ function scheduledCleanup(config, env) {
   return schedules.map(schedule => ({ ...schedule, payload: { cleanupToken } }))
 }
 
-export function buildMakersManifest({ cwd = process.cwd(), env = process.env, log = console.log } = {}) {
+export function buildMakersManifest({ cwd = process.cwd(), env = process.env, log = console.log, appliedMigrations = [] } = {}) {
   const root = path.resolve(cwd)
   let config
   try {
@@ -140,6 +266,9 @@ export function buildMakersManifest({ cwd = process.cwd(), env = process.env, lo
   }
   if (config.outputDirectory !== 'dist') throw new Error('This manifest builder requires outputDirectory: dist')
   if (config.framework !== undefined && config.framework !== 'vite') throw new Error('This manifest builder supports the Vite project only')
+  const mode = storageMode(env)
+  const uploadFiles = postgresUploadFiles(root, config.integrations, mode, appliedMigrations)
+  const migrationCount = [...uploadFiles.keys()].filter(name => name.endsWith('.sql')).length
   if (!existsSync(path.join(root, 'dist', 'index.html'))) throw new Error('Build dist/index.html before generating the Makers manifest')
   if (lstatSync(path.join(root, 'dist')).isSymbolicLink()) throw new Error('dist must not be a symlink')
   if (existsSync(path.join(root, 'middleware.js')) || existsSync(path.join(root, 'middleware.ts'))
@@ -167,25 +296,22 @@ export function buildMakersManifest({ cwd = process.cwd(), env = process.env, lo
   const privateDirectory = path.join(root, '.edgeone')
   if (existsSync(privateDirectory) && lstatSync(privateDirectory).isSymbolicLink()) throw new Error('.edgeone must not be a symlink')
   mkdirSync(privateDirectory, { recursive: true })
+  stagePostgresUpload(root, uploadFiles)
   const manifestPath = path.join(privateDirectory, 'routes.json')
-  const temporaryPath = path.join(privateDirectory, `.routes-${randomUUID()}.tmp`)
-  try {
-    writeFileSync(temporaryPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
-    renameSync(temporaryPath, manifestPath)
-  } finally {
-    if (existsSync(temporaryPath)) unlinkSync(temporaryPath)
-  }
+  writePrivateFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
+  log(`Makers storage: ${mode}. PostgreSQL migrations: ${migrationCount}.`)
   if ((config.schedules?.length || 0) > 0 && schedules.length === 0) {
     log('OPEN_KOUNTER_CLEANUP_SECRET is not configured; native Challenge cleanup scheduling is disabled.')
   } else {
     log(`Makers manifest generated with ${schedules.length} native Challenge cleanup schedule(s).`)
   }
-  return { manifestPath, routeCount: cloudRoutes.length + edgeRoutes.length, scheduleCount: schedules.length }
+  return { manifestPath, routeCount: cloudRoutes.length + edgeRoutes.length, scheduleCount: schedules.length, migrationCount }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    buildMakersManifest()
+    const appliedMigrations = await readAppliedPostgresMigrations(process.env)
+    buildMakersManifest({ appliedMigrations })
   } catch (error) {
     // Validation errors contain field/file names only; never print config or environment values.
     console.error(`Makers manifest generation failed: ${error.message}`)

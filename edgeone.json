@@ -3,6 +3,11 @@
   "outputDirectory": "dist",
   "nodeVersion": "22",
   "framework": "vite",
+  "integrations": {
+    "postgres": {
+      "migrations": ".edgeone/postgres"
+    }
+  },
   "schedules": [
     {
       "name": "passkey-challenge-cleanup",
