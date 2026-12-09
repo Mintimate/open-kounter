@@ -1,7 +1,9 @@
 <script setup>
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 
 import ConfirmModal from '../common/ConfirmModal.vue'
+
+import { requestJson } from '../../utils/requestJson.js'
 
 const props = defineProps(['token'])
 const emit = defineEmits(['refresh'])
@@ -17,6 +19,7 @@ const exportLoading = ref(false)
 const csvExportLoading = ref(false)
 const migrateLoading = ref(false)
 const showMigrateModal = ref(false)
+const lifecycleController = new AbortController()
 
 const openExportModal = () => {
   showExportModal.value = true
@@ -34,20 +37,17 @@ const triggerDownload = (blob, filename) => {
 }
 
 const fetchExportPayload = async () => {
-  const res = await fetch('/api/counter', {
+  const data = await requestJson('/api/counter', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${props.token}`
     },
+    signal: lifecycleController.signal,
     body: JSON.stringify({
       action: 'export_all'
     })
   })
-  if (!res.ok) {
-    throw new Error(`导出请求失败（HTTP ${res.status}）`)
-  }
-  const data = await res.json()
   if (data.code !== 0) {
     throw new Error(data.message || '导出请求失败')
   }
@@ -101,15 +101,16 @@ const executeExport = async () => {
   errorMessage.value = ''
   try {
     const payload = await fetchExportPayload()
+    if (lifecycleController.signal.aborted) return
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
     const datePart = new Date().toISOString().slice(0, 10)
     triggerDownload(blob, `open-kounter-backup-${datePart}.json`)
     showExportModal.value = false
     showSuccess('JSON 备份导出成功，文件已开始下载。')
   } catch (e) {
-    errorMessage.value = '导出失败: ' + e.message
+    if (!lifecycleController.signal.aborted) errorMessage.value = '导出失败: ' + e.message
   } finally {
-    exportLoading.value = false
+    if (!lifecycleController.signal.aborted) exportLoading.value = false
   }
 }
 
@@ -119,15 +120,16 @@ const executeCsvExport = async () => {
   errorMessage.value = ''
   try {
     const payload = await fetchExportPayload()
+    if (lifecycleController.signal.aborted) return
     const csvContent = buildCountersCsv(payload.counters)
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' })
     const datePart = new Date().toISOString().slice(0, 10)
     triggerDownload(blob, `open-kounter-counters-${datePart}.csv`)
     showSuccess('CSV 统计报表已导出。')
   } catch (e) {
-    errorMessage.value = 'CSV 导出失败: ' + e.message
+    if (!lifecycleController.signal.aborted) errorMessage.value = 'CSV 导出失败: ' + e.message
   } finally {
-    csvExportLoading.value = false
+    if (!lifecycleController.signal.aborted) csvExportLoading.value = false
   }
 }
 
@@ -136,6 +138,7 @@ const triggerImport = () => {
 }
 
 let feedbackTimer = null
+let errorTimer = null
 
 const showSuccess = (msg) => {
   successMessage.value = msg
@@ -144,6 +147,12 @@ const showSuccess = (msg) => {
     successMessage.value = ''
   }, 3000)
 }
+
+onBeforeUnmount(() => {
+  lifecycleController.abort()
+  clearTimeout(feedbackTimer)
+  clearTimeout(errorTimer)
+})
 
 const openMigrateModal = () => {
   showMigrateModal.value = true
@@ -154,45 +163,47 @@ const executeLegacyMigration = async () => {
   errorMessage.value = ''
 
   try {
-    const legacyRes = await fetch('/legacy-api/migrate', {
+    const legacyData = await requestJson('/legacy-api/migrate', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
       },
+      signal: lifecycleController.signal,
       body: JSON.stringify({
         action: 'export_all',
         token: props.token
       })
     })
-    const legacyData = await legacyRes.json()
+    if (lifecycleController.signal.aborted) return
     if (legacyData.code !== 0) {
       throw new Error(legacyData.message || '旧 KV 导出失败')
     }
 
-    const res = await fetch('/api/counter', {
+    const data = await requestJson('/api/counter', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${props.token}`
       },
+      signal: lifecycleController.signal,
       body: JSON.stringify({
         action: 'migrate_legacy',
         legacyBundle: legacyData.data
       })
     })
+    if (lifecycleController.signal.aborted) return
 
-    const data = await res.json()
     if (data.code === 0) {
       showMigrateModal.value = false
-      showSuccess(`旧 KV 数据已迁入 Blob，共导入 ${data.data.importedCounters} 个计数器。`)
+      showSuccess(`旧 KV 数据已迁入当前存储，共导入 ${data.data.importedCounters} 个计数器。`)
       emit('refresh')
     } else {
       errorMessage.value = '迁移失败: ' + data.message
     }
   } catch (e) {
-    errorMessage.value = '迁移出错: ' + e.message
+    if (!lifecycleController.signal.aborted) errorMessage.value = '迁移出错: ' + e.message
   } finally {
-    migrateLoading.value = false
+    if (!lifecycleController.signal.aborted) migrateLoading.value = false
   }
 }
 
@@ -239,11 +250,11 @@ const handleFileChange = (event) => {
       showImportModal.value = true
     } catch (err) {
       errorMessage.value = '解析文件失败: ' + err.message
-      setTimeout(() => {
+      clearTimeout(errorTimer)
+      errorTimer = setTimeout(() => {
         errorMessage.value = ''
       }, 3000)
     }
-    // Reset input to allow selecting same file again
     event.target.value = ''
   }
   reader.readAsText(file)
@@ -258,19 +269,20 @@ const executeImport = async () => {
   importLoading.value = true
   errorMessage.value = ''
   try {
-    const res = await fetch('/api/counter', {
+    const data = await requestJson('/api/counter', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${props.token}`
       },
+      signal: lifecycleController.signal,
       body: JSON.stringify({
         action: 'import_all',
         data: importData.value
       })
     })
+    if (lifecycleController.signal.aborted) return
 
-    const data = await res.json()
     if (data.code === 0) {
       showSuccess(`导入成功！共恢复 ${data.data.imported} 个计数器。`)
       closeImportModal()
@@ -279,9 +291,9 @@ const executeImport = async () => {
       errorMessage.value = '导入失败: ' + data.message
     }
   } catch (e) {
-    errorMessage.value = '导入出错: ' + e.message
+    if (!lifecycleController.signal.aborted) errorMessage.value = '导入出错: ' + e.message
   } finally {
-    importLoading.value = false
+    if (!lifecycleController.signal.aborted) importLoading.value = false
   }
 }
 </script>
@@ -343,7 +355,7 @@ const executeImport = async () => {
         <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h10" />
         </svg>
-        <span>旧 KV 迁移到 Blob</span>
+        <span>迁移旧 KV 数据</span>
       </button>
 
       <div v-if="successMessage" class="text-xs text-green-400 text-center py-1.5 px-2 bg-green-500/10 rounded-lg border border-green-500/20">
@@ -400,11 +412,11 @@ const executeImport = async () => {
     @confirm="executeLegacyMigration"
   >
     <p class="text-gray-400 text-sm leading-relaxed">
-      将尝试从旧版 KV 存储读取计数器、配置和 Passkey 数据，并覆盖写入当前 Blob 存储。
+      将尝试从旧版 KV 存储读取计数器、配置和 Passkey 数据，并覆盖写入当前配置的存储。
     </p>
     <div class="mt-4 p-3 surface-subcard text-xs text-gray-400">
-      <p>建议在首次切换到 Blob 后执行一次。</p>
-      <p class="mt-1 text-amber-400">此操作会覆盖当前 Blob 中的历史迁移数据，请确认当前登录 Token 仍可访问旧 KV。</p>
+      <p>建议在首次迁移旧 KV 数据时执行一次。</p>
+      <p class="mt-1 text-amber-400">此操作会覆盖当前存储中的历史迁移数据，请确认当前登录 Token 仍可访问旧 KV。</p>
     </div>
   </ConfirmModal>
 </template>

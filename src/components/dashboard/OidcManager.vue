@@ -1,95 +1,131 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 import ConfirmModal from '../common/ConfirmModal.vue'
 
+import { requestJson } from '../../utils/requestJson.js'
+
 const props = defineProps(['token'])
+const emit = defineEmits(['change'])
 
 const loading = ref(false)
+const checking = ref(true)
 const message = ref('')
 const oidcConfigured = ref(false)
 const oidcBound = ref(false)
-const boundEmail = ref('')
-const boundName = ref('')
-const boundAt = ref(0)
-
-// 解绑确认弹窗
+const currentIssuerHost = ref('')
+const identities = ref([])
+const unbindTarget = ref(null)
 const showUnbindModal = ref(false)
+const lifecycleController = new AbortController()
 
 const checkOidcStatus = async () => {
+  if (lifecycleController.signal.aborted) return
+  checking.value = true
   try {
-    const res = await fetch('/api/oidc/status', {
+    const headers = { 'Content-Type': 'application/json' }
+    if (props.token) {
+      headers.Authorization = `Bearer ${props.token}`
+    }
+    const data = await requestJson('/api/oidc/status', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
+      signal: lifecycleController.signal,
       body: JSON.stringify({ action: 'get_status' })
     })
-    const data = await res.json()
-    if (data.code === 0) {
-      oidcConfigured.value = data.data.configured
-      oidcBound.value = data.data.bound
-      boundEmail.value = data.data.email || ''
-      boundName.value = data.data.name || ''
-      boundAt.value = data.data.boundAt || 0
+    if (lifecycleController.signal.aborted) return
+    if (data.code === 0 && data.data) {
+      oidcConfigured.value = Boolean(data.data.configured)
+      oidcBound.value = Boolean(data.data.bound)
+      currentIssuerHost.value = data.data.currentIssuerHost || ''
+      identities.value = Array.isArray(data.data.identities) ? data.data.identities : []
     }
   } catch (e) {
-    console.error('OIDC status check error:', e)
+    if (!lifecycleController.signal.aborted) {
+      message.value = `OIDC 状态读取失败: ${e.message}`
+    }
+  } finally {
+    if (!lifecycleController.signal.aborted) {
+      checking.value = false
+    }
   }
 }
 
-onMounted(() => {
-  checkOidcStatus()
+onMounted(checkOidcStatus)
+
+onBeforeUnmount(() => {
+  lifecycleController.abort()
 })
 
-// 发起 OIDC 绑定
 const handleBind = async () => {
+  if (loading.value || lifecycleController.signal.aborted) return
   loading.value = true
   message.value = ''
   try {
-    const response = await fetch('/api/oidc/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${props.token}` },
-      body: JSON.stringify({ mode: 'bind' }),
-      signal: AbortSignal.timeout(15000)
-    })
-    const result = await response.json()
-    if (result.code !== 0) throw new Error(result.message || 'OIDC 绑定失败')
-    window.location.assign(result.data.authorizationUrl)
-  } catch (error) {
-    message.value = error.message
-    loading.value = false
-  }
-}
-
-// 解绑 OIDC
-const executeUnbind = async () => {
-  loading.value = true
-  message.value = ''
-
-  try {
-    const res = await fetch('/api/oidc/status', {
+    const result = await requestJson('/api/oidc/login', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${props.token}`
+        Authorization: `Bearer ${props.token}`
       },
-      body: JSON.stringify({ action: 'unbind' })
+      body: JSON.stringify({ mode: 'bind' }),
+      signal: lifecycleController.signal
     })
-    const data = await res.json()
+    if (lifecycleController.signal.aborted) return
+    if (result.code !== 0 || !result.data?.authorizationUrl) {
+      throw new Error(result.message || 'OIDC 绑定失败')
+    }
+    window.location.assign(result.data.authorizationUrl)
+  } catch (error) {
+    if (!lifecycleController.signal.aborted) {
+      message.value = error.message
+      loading.value = false
+    }
+  }
+}
+
+const confirmUnbind = (identity = null) => {
+  unbindTarget.value = identity
+  showUnbindModal.value = true
+}
+
+const executeUnbind = async () => {
+  if (loading.value || lifecycleController.signal.aborted) return
+  loading.value = true
+  message.value = ''
+
+  try {
+    const payload = { action: 'unbind' }
+    if (unbindTarget.value?.issuer && unbindTarget.value?.sub) {
+      payload.issuer = unbindTarget.value.issuer
+      payload.sub = unbindTarget.value.sub
+    }
+    const data = await requestJson('/api/oidc/status', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${props.token}`
+      },
+      signal: lifecycleController.signal,
+      body: JSON.stringify(payload)
+    })
+    if (lifecycleController.signal.aborted) return
     if (data.code === 0) {
       showUnbindModal.value = false
+      unbindTarget.value = null
       message.value = 'OIDC 身份已解绑'
-      oidcBound.value = false
-      boundEmail.value = ''
-      boundName.value = ''
-      boundAt.value = 0
+      await checkOidcStatus()
+      emit('change')
     } else {
       throw new Error(data.message)
     }
   } catch (e) {
-    console.error('OIDC unbind error:', e)
-    message.value = `解绑失败: ${e.message}`
+    if (!lifecycleController.signal.aborted) {
+      message.value = `解绑失败: ${e.message}`
+      showUnbindModal.value = false
+    }
   } finally {
-    loading.value = false
+    if (!lifecycleController.signal.aborted) loading.value = false
   }
 }
 
@@ -100,82 +136,103 @@ const formatDate = (ts) => {
 </script>
 
 <template>
-  <!-- 仅在 OIDC 已配置时显示 -->
-  <div v-if="oidcConfigured" class="surface-card p-5">
-    <div class="flex items-center justify-between mb-1">
-      <h3 class="text-base font-semibold text-white">OIDC 登录</h3>
-      <div v-if="oidcBound" class="px-2 py-0.5 bg-green-500/10 border border-green-500/20 rounded text-green-400 text-xs flex items-center gap-1">
+  <div class="surface-card p-5">
+    <div class="flex items-center justify-between gap-2 mb-1">
+      <h3 class="text-base font-semibold text-white">OIDC 登录管理</h3>
+      <div v-if="checking" class="px-2 py-0.5 bg-dark-700/60 border border-dark-600/60 rounded text-gray-400 text-xs">
+        检测中
+      </div>
+      <div v-else-if="!oidcConfigured" class="px-2 py-0.5 bg-dark-700/60 border border-dark-600/60 rounded text-gray-400 text-xs">
+        环境变量未配置
+      </div>
+      <div v-else-if="oidcBound" class="px-2 py-0.5 bg-green-500/10 border border-green-500/20 rounded text-green-400 text-xs flex items-center gap-1">
         <svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
         </svg>
-        已绑定
+        已绑定 {{ identities.filter(item => item.matchesCurrentIssuer).length }} 个
       </div>
       <div v-else class="px-2 py-0.5 bg-dark-700/60 border border-dark-600/60 rounded text-gray-400 text-xs">
         未绑定
       </div>
     </div>
-    <p class="text-xs text-gray-500 mb-3">通过 OIDC 身份提供商快速登录</p>
+    <p class="text-xs text-gray-500 mb-3">
+      {{ oidcConfigured && currentIssuerHost ? `当前身份源：${currentIssuerHost}（通过环境变量配置）` : '通过 OIDC_* 环境变量接入身份提供商并管理绑定身份' }}
+    </p>
 
-    <div class="space-y-3">
-      <!-- 已绑定状态 -->
-      <template v-if="oidcBound">
-        <div class="surface-subcard p-3 space-y-1.5">
-          <div v-if="boundName" class="flex items-center gap-2 text-xs">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-            </svg>
-            <span class="text-gray-300">{{ boundName }}</span>
-          </div>
-          <div v-if="boundEmail" class="flex items-center gap-2 text-xs">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-            </svg>
-            <span class="text-gray-400 font-mono">{{ boundEmail }}</span>
-          </div>
-          <div v-if="boundAt" class="flex items-center gap-2 text-xs">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <span class="text-gray-500">绑定于 {{ formatDate(boundAt) }}</span>
-          </div>
-        </div>
-
-        <div class="flex gap-2">
-          <button
-            @click="handleBind"
-            :disabled="loading"
-            class="button-secondary button-compact flex-1"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-            <span>重新绑定</span>
-          </button>
-          <button
-            @click="showUnbindModal = true"
-            :disabled="loading"
-            class="button-danger button-compact px-3"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-            </svg>
-            <span>解绑</span>
-          </button>
-        </div>
-      </template>
-
-      <!-- 未绑定状态 -->
-      <template v-else>
-        <div class="rounded-lg border border-primary/20 bg-primary/10 px-3 py-2">
-          <p class="text-xs text-primary leading-relaxed">
-            绑定后可使用 OIDC 身份提供商登录，无需输入 Token。
-          </p>
-        </div>
-
+    <!-- 未配置 OIDC_* 环境变量时显示清晰只读提示 -->
+    <div v-if="!checking && !oidcConfigured" class="surface-subcard p-3 space-y-2">
+      <p class="text-xs text-gray-400 leading-relaxed">
+        当前未启用 OIDC。如需使用企业 SSO 或第三方 OIDC 登录，请在项目运行环境变量中配置
+        <code class="font-mono text-gray-300">OIDC_ISSUER</code>、
+        <code class="font-mono text-gray-300">OIDC_CLIENT_ID</code>、
+        <code class="font-mono text-gray-300">OIDC_CLIENT_SECRET</code> 与
+        <code class="font-mono text-gray-300">OIDC_REDIRECT_URI</code> 后重新部署。
+      </p>
+      <div v-if="identities.length > 0" class="flex items-center justify-between gap-2 border-t border-dark-700 pt-2">
+        <span class="text-xs text-amber-400">存储中保留了 {{ identities.length }} 条历史绑定记录</span>
         <button
-          @click="handleBind"
+          type="button"
+          class="button-danger button-compact"
           :disabled="loading"
-          class="button-secondary button-compact w-full"
+          @click="confirmUnbind(null)"
+        >
+          清理解绑
+        </button>
+      </div>
+    </div>
+
+    <!-- 已配置 OIDC 环境变量 -->
+    <div v-else-if="!checking" class="space-y-3">
+      <div v-if="identities.length > 0" class="space-y-2">
+        <div
+          v-for="item in identities"
+          :key="`${item.issuer}:${item.sub}`"
+          class="surface-subcard p-3 flex items-start justify-between gap-2"
+        >
+          <div class="min-w-0 space-y-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-xs font-semibold text-white truncate">
+                {{ item.name || item.email || item.maskedSub || 'OIDC 身份' }}
+              </span>
+              <span
+                class="rounded border px-1.5 py-0.5 text-[10px]"
+                :class="item.matchesCurrentIssuer
+                  ? 'border-green-500/25 bg-green-500/10 text-green-400'
+                  : 'border-amber-500/25 bg-amber-500/10 text-amber-400'"
+              >
+                {{ item.matchesCurrentIssuer ? '当前 Issuer' : '历史 Issuer' }}
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-gray-500">
+              <span v-if="item.email" class="font-mono text-gray-400">{{ item.email }}</span>
+              <span v-if="item.maskedSub" class="font-mono">sub: {{ item.maskedSub }}</span>
+              <span v-if="item.boundAt">绑定于 {{ formatDate(item.boundAt) }}</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            class="button-danger button-compact shrink-0"
+            :disabled="loading"
+            @click="confirmUnbind(item)"
+          >
+            解绑
+          </button>
+        </div>
+      </div>
+
+      <div v-else class="rounded-lg border border-primary/20 bg-primary/10 px-3 py-2">
+        <p class="text-xs text-primary leading-relaxed">
+          绑定后可直接使用 OIDC 身份提供商登录管理后台，支持绑定一个或多个管理员账号。
+        </p>
+      </div>
+
+      <div class="flex gap-2">
+        <button
+          type="button"
+          :disabled="loading"
+          class="button-secondary button-compact flex-1"
+          @click="handleBind"
         >
           <svg v-if="loading" class="animate-spin h-4 w-4 text-current" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -184,17 +241,27 @@ const formatDate = (ts) => {
           <svg v-else xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-blue-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
           </svg>
-          <span>{{ loading ? '跳转中...' : '绑定 OIDC 身份' }}</span>
+          <span>{{ loading ? '跳转中...' : (identities.length > 0 ? '添加 / 更新绑定身份' : '绑定 OIDC 身份') }}</span>
         </button>
-      </template>
 
-      <div 
-        v-if="message" 
-        class="p-1.5 rounded text-xs text-center"
-        :class="message.includes('成功') || message.includes('已解绑') ? 'text-green-400' : 'text-red-400'"
-      >
-        {{ message }}
+        <button
+          v-if="identities.length > 1"
+          type="button"
+          :disabled="loading"
+          class="button-danger button-compact px-3"
+          @click="confirmUnbind(null)"
+        >
+          全部解绑
+        </button>
       </div>
+    </div>
+
+    <div
+      v-if="message"
+      class="mt-2 p-1.5 rounded text-xs text-center"
+      :class="message.includes('成功') || message.includes('已解绑') ? 'text-green-400' : 'text-red-400'"
+    >
+      {{ message }}
     </div>
   </div>
 
@@ -208,10 +275,12 @@ const formatDate = (ts) => {
     @confirm="executeUnbind"
   >
     <p class="text-gray-400 text-sm leading-relaxed">
-      确定要解绑当前的 OIDC 身份吗？解绑后将无法通过 OIDC 登录，需要使用 Token 或 Passkey 登录。
+      <template v-if="unbindTarget">
+        确定要解绑身份 <span class="text-white font-semibold">{{ unbindTarget.name || unbindTarget.email || unbindTarget.maskedSub }}</span> 吗？
+      </template>
+      <template v-else>
+        确定要解绑全部已关联的 OIDC 身份吗？解绑后需要使用管理员 Token 或 Passkey 登录。
+      </template>
     </p>
   </ConfirmModal>
 </template>
-
-<style scoped>
-</style>

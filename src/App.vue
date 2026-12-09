@@ -8,6 +8,7 @@ import ThemeSwitcher from './components/common/ThemeSwitcher.vue'
 
 import { applyThemeMode, getStoredThemeMode, saveThemeMode } from './theme.js'
 import { requestJson } from './utils/requestJson.js'
+import { postgresSetupHint } from './utils/postgresSetupHint.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -15,6 +16,7 @@ const router = useRouter()
 const token = ref(localStorage.getItem('open_kounter_token') || '')
 const isLoggedIn = ref(false)
 const isLoading = ref(true)
+const storageMode = ref('')
 const themeMode = ref(getStoredThemeMode())
 const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
 
@@ -35,6 +37,12 @@ const handleSystemThemeChange = ({ matches }) => {
   }
 }
 
+const handleStorageMode = (mode) => {
+  if (mode === 'blob' || mode === 'postgresql') {
+    storageMode.value = mode
+  }
+}
+
 const handleLogin = (newToken) => {
   if (lifecycleController.signal.aborted) return
   tokenCheckController?.abort()
@@ -48,6 +56,7 @@ const handleLogin = (newToken) => {
 const handleLogout = () => {
   tokenCheckController?.abort()
   token.value = ''
+  storageMode.value = ''
   localStorage.removeItem('open_kounter_token')
   isLoggedIn.value = false
   authMessage.value = ''
@@ -55,6 +64,11 @@ const handleLogout = () => {
 }
 
 const isNotFoundPage = computed(() => route.name === 'NotFound')
+const storageBadgeLabel = computed(() => {
+  if (storageMode.value === 'postgresql') return 'PostgreSQL'
+  if (storageMode.value === 'blob') return 'Blob'
+  return ''
+})
 
 const verifyStoredToken = async () => {
   if (!token.value || lifecycleController.signal.aborted) return
@@ -74,6 +88,7 @@ const verifyStoredToken = async () => {
     })
     if (controller.signal.aborted || lifecycleController.signal.aborted || token.value !== checkedToken) return
     if (data.code === 0 && data.data?.authorized === true) {
+      handleStorageMode(data.data.storageMode)
       isLoggedIn.value = true
     } else if (data.code === 1000 && ['Invalid token or unauthorized', 'Not initialized'].includes(data.message)) {
       // Only explicit credential rejection may remove a saved token.
@@ -81,7 +96,10 @@ const verifyStoredToken = async () => {
       localStorage.removeItem('open_kounter_token')
       authMessage.value = '已保存的 Token 已失效，请重新登录。'
     } else {
-      authMessage.value = '暂时无法验证已保存的 Token，凭证已保留，请重试。'
+      const hint = data.code === 1000 ? postgresSetupHint(data.message) : ''
+      authMessage.value = hint
+        ? `${hint} 已保留登录凭证。`
+        : '暂时无法验证已保存的 Token，凭证已保留，请重试。'
     }
   } catch (e) {
     if (!controller.signal.aborted && !lifecycleController.signal.aborted) {
@@ -118,11 +136,9 @@ onMounted(async () => {
 
   if (oidcBound === 'true') {
     oidcMessage.value = 'OIDC 身份绑定成功！'
-    // 绑定成功后，用户应该还是已登录状态（token 在 localStorage 中）
   }
 
   if (oidcSession) {
-    // 用 OIDC session 换取实际 token
     try {
       const data = await requestJson('/api/auth', {
         method: 'POST',
@@ -132,6 +148,7 @@ onMounted(async () => {
       })
       if (lifecycleController.signal.aborted) return
       if (data.code === 0 && typeof data.data?.token === 'string' && data.data.token) {
+        handleStorageMode(data.data.storageMode)
         handleLogin(data.data.token)
         isLoading.value = false
         return
@@ -140,11 +157,10 @@ onMounted(async () => {
       }
     } catch (e) {
       if (lifecycleController.signal.aborted) return
-      // The one-use session may already be consumed; restart the OIDC flow instead of replaying it.
       oidcMessage.value = `OIDC 登录验证失败：${e.message}。请重新发起 OIDC 登录。`
     }
   }
-  
+
   if (token.value) {
     await verifyStoredToken()
   } else {
@@ -178,10 +194,29 @@ onBeforeUnmount(() => {
               <h1 class="text-lg font-bold text-white tracking-tight leading-none group-hover:text-transparent group-hover:bg-clip-text group-hover:bg-gradient-to-r group-hover:from-primary group-hover:to-purple-500 transition-all duration-300">
                 Open Kounter
               </h1>
-              <span class="hidden text-[10px] text-gray-500 font-medium uppercase tracking-wider leading-none mt-1 md:block">强一致 Blob 计数，简单可视化</span>
+              <span class="hidden text-[10px] text-gray-500 font-medium uppercase tracking-wider leading-none mt-1 md:block">访客计数与访问趋势</span>
             </div>
           </div>
           <div class="flex items-center gap-2">
+            <span
+              v-if="storageBadgeLabel"
+              role="status"
+              :title="`当前存储引擎：${storageMode === 'postgresql' ? 'Makers PostgreSQL' : 'EdgeOne Blob'}`"
+              class="inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium select-none"
+              :class="storageMode === 'postgresql'
+                ? 'border-primary/30 bg-primary/10 text-primary'
+                : 'border-control-border bg-control text-gray-300'"
+            >
+              <svg v-if="storageMode === 'postgresql'" xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
+              </svg>
+              <svg v-else xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+              </svg>
+              <span class="hidden sm:inline">存储:</span>
+              <span>{{ storageBadgeLabel }}</span>
+            </span>
+
             <ThemeSwitcher :model-value="themeMode" @update:model-value="setThemeMode" />
             <button
               class="button-secondary button-compact group sm:px-3"
@@ -190,21 +225,21 @@ onBeforeUnmount(() => {
             >
               <span class="hidden sm:inline">退出登录</span>
               <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 group-hover:translate-x-0.5 transition-transform duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013 3v1" />
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
               </svg>
             </button>
           </div>
         </div>
       </header>
-      
+
       <main class="w-full flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div v-if="authMessage && !isLoggedIn" role="status" class="mb-6 max-w-md mx-auto space-y-3 rounded-xl border border-amber-500/20 bg-amber-500/10 p-4 text-sm text-amber-400">
           <p>{{ authMessage }}</p>
           <button v-if="token" class="button-secondary button-compact" @click="verifyStoredToken">重试验证已保存的 Token</button>
         </div>
         <!-- OIDC 消息提示 -->
-        <div 
-          v-if="oidcMessage && !isLoggedIn" 
+        <div
+          v-if="oidcMessage && !isLoggedIn"
           class="mb-6 max-w-md mx-auto p-4 rounded-xl text-sm text-center flex items-center justify-center gap-2"
           :class="oidcMessage.includes('成功') ? 'bg-green-500/10 text-green-400 border border-green-500/20' : 'bg-red-500/10 text-red-400 border border-red-500/20'"
         >
@@ -227,7 +262,13 @@ onBeforeUnmount(() => {
             leave-to-class="opacity-0 translate-y-2"
             mode="out-in"
           >
-            <component :is="Component" :token="token" :isLoggedIn="isLoggedIn" @login="handleLogin" />
+            <component
+              :is="Component"
+              :token="token"
+              :isLoggedIn="isLoggedIn"
+              @login="handleLogin"
+              @storage-mode="handleStorageMode"
+            />
           </transition>
         </router-view>
       </main>
@@ -281,7 +322,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
-/* Global overrides if needed */
 .animate-gradient-xy {
   background-size: 200% 200%;
   animation: gradient-xy 3s ease infinite;

@@ -6,7 +6,7 @@ import Login from '../components/Login.vue'
 
 const props = defineProps(['token', 'isLoggedIn'])
 
-const emit = defineEmits(['login', 'logout'])
+const emit = defineEmits(['login', 'logout', 'storage-mode'])
 
 const localToken = ref(props.token || '')
 
@@ -28,7 +28,7 @@ const handleLogin = (newToken) => {
       mode="out-in"
     >
       <div v-if="isLoggedIn" key="dashboard">
-        <Dashboard :token="token" />
+        <Dashboard :token="token" @storage-mode="emit('storage-mode', $event)" />
       </div>
       <div v-else key="login" class="flex items-center justify-center min-h-[calc(100vh-200px)]">
         <Login @login="handleLogin" />

@@ -6,6 +6,7 @@ import CounterLoader from './common/CounterLoader.vue'
 
 import { createPasskeyCeremony } from '../utils/passkeyCeremony.js'
 import { requestJson } from '../utils/requestJson.js'
+import { postgresSetupHint } from '../utils/postgresSetupHint.js'
 
 const emit = defineEmits(['login'])
 
@@ -56,7 +57,7 @@ const checkLoginStatus = async () => {
     Promise.allSettled([
       postStatus('/api/auth', { action: 'get_status' }),
       postStatus('/legacy-api/migrate', { action: 'status' }),
-      postStatus('/api/passkey', { action: 'listCredentials', data: { username: 'admin' } })
+      postStatus('/api/passkey', { action: 'get_status', data: { username: 'admin' } })
     ]),
     minimumDelay
   ])
@@ -66,15 +67,18 @@ const checkLoginStatus = async () => {
   const authKnown = auth?.code === 0 && typeof auth.data?.initialized === 'boolean'
   const legacyKnown = (legacy?.code === 0 && typeof legacy.data?.initialized === 'boolean')
     || (legacy?.code === 1000 && legacy.message === 'OPEN_KOUNTER not bound')
-  const passkeyKnown = passkey?.code === 0 && Array.isArray(passkey.data)
+  const passkeyKnown = passkey?.code === 0
+    && (typeof passkey.data?.enabled === 'boolean' || Array.isArray(passkey.data))
   if (authKnown) {
     isInitialized.value = auth.data.initialized
     oidcLoginEnabled.value = auth.data.oidcLoginEnabled === true
   }
   hasLegacyData.value = legacyKnown && legacy.data?.initialized === true
-  passkeyLoginEnabled.value = passkeyKnown && passkey.data.length > 0
+  passkeyLoginEnabled.value = passkeyKnown
+    && (typeof passkey.data?.enabled === 'boolean' ? passkey.data.enabled : passkey.data.length > 0)
   if (!authKnown) {
-    statusMessage.value = '暂时无法确认系统状态，请重试检测；已有 Token 可直接登录。'
+    const hint = auth?.code === 1000 ? postgresSetupHint(auth.message) : ''
+    statusMessage.value = hint || '暂时无法确认系统状态，请重试检测；已有 Token 可直接登录。'
   } else if (!legacyKnown || !passkeyKnown) {
     statusMessage.value = '部分登录方式检测失败，可重试检测或使用 Token 登录。'
   }
@@ -278,7 +282,7 @@ function base64URLDecode(base64url) {
         Open Kounter
       </h1>
       <p class="text-gray-400">
-        强一致 Blob 计数，简单可视化 <span class="mx-2 text-gray-600">|</span> {{ isInitialized === false ? '系统初始化' : '欢迎回来' }}
+        访客计数与访问趋势 <span class="mx-2 text-gray-600">|</span> {{ isInitialized === false ? '系统初始化' : '欢迎回来' }}
       </p>
     </div>
 
@@ -345,7 +349,7 @@ function base64URLDecode(base64url) {
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h10" />
               </svg>
             </span>
-            <span>{{ migrationLoading ? '迁移中...' : '从旧 KV 迁移到 Blob' }}</span>
+            <span>{{ migrationLoading ? '迁移中...' : '迁移旧 KV 数据' }}</span>
           </span>
           <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-gray-500 group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-all" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
@@ -353,7 +357,7 @@ function base64URLDecode(base64url) {
         </button>
 
         <p v-if="isInitialized === false && hasLegacyData" class="text-xs text-emerald-300/80 text-center leading-relaxed">
-          检测到旧 KV 数据，可直接使用现有 Token 迁移到 Blob 并完成初始化。
+          检测到旧 KV 数据，可直接使用现有 Token 迁移数据并完成初始化。
         </p>
 
         <!-- 其他登录方式 -->

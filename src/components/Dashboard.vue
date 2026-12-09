@@ -10,8 +10,10 @@ import IntegrationGuide from './dashboard/IntegrationGuide.vue'
 import OidcManager from './dashboard/OidcManager.vue'
 import PasskeyManager from './dashboard/PasskeyManager.vue'
 import SingleCounterManager from './dashboard/SingleCounterManager.vue'
+import StorageOverview from './dashboard/StorageOverview.vue'
 
 defineProps(['token'])
+const emit = defineEmits(['storage-mode'])
 
 const activeTab = ref('analytics')
 const summary = ref(null)
@@ -20,7 +22,12 @@ const activeFilter = ref('all')
 const activePrefix = ref('')
 const counterListRef = ref(null)
 const domainConfigRef = ref(null)
+const storageOverviewRef = ref(null)
 const listAnchorRef = ref(null)
+
+const handleRefreshStorageInfo = () => {
+  storageOverviewRef.value?.loadStorageInfo()
+}
 
 const handleRefreshList = () => {
   counterListRef.value?.loadCounters()
@@ -29,6 +36,7 @@ const handleRefreshList = () => {
 const handleFullRefresh = () => {
   handleRefreshList()
   domainConfigRef.value?.loadConfig()
+  handleRefreshStorageInfo()
 }
 
 const scrollToCounterList = () => {
@@ -118,7 +126,7 @@ const handleSelectTarget = (target) => {
           activeTab === 'analytics'
             ? '全宽展示统计趋势、目录分布与计数器列表'
             : activeTab === 'settings'
-              ? '配置无密码登录、来源白名单、数据备份与存储清理'
+              ? '查看存储架构状态，管理无密码凭证、来源白名单与备份维护'
               : '查看公开计数与管理 API 语法、适配器约定与 AI 迁移命令'
         }}
       </p>
@@ -156,11 +164,18 @@ const handleSelectTarget = (target) => {
         <div>
           <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-3">身份认证与访问控制</h2>
           <div class="space-y-4">
-            <PasskeyManager :token="token" />
-            <OidcManager :token="token" />
+            <PasskeyManager
+              :token="token"
+              @change="handleRefreshStorageInfo"
+            />
+            <OidcManager
+              :token="token"
+              @change="handleRefreshStorageInfo"
+            />
             <DomainConfig
               ref="domainConfigRef"
               :token="token"
+              @change="handleRefreshStorageInfo"
             />
           </div>
         </div>
@@ -170,6 +185,11 @@ const handleSelectTarget = (target) => {
         <div>
           <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-3">数据管理与存储维护</h2>
           <div class="space-y-4">
+            <StorageOverview
+              ref="storageOverviewRef"
+              :token="token"
+              @storage-mode="emit('storage-mode', $event)"
+            />
             <DataBackup
               :token="token"
               @refresh="handleFullRefresh"

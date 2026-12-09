@@ -1,77 +1,86 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+
+import { requestJson } from '../../utils/requestJson.js'
 
 const props = defineProps(['token'])
+const emit = defineEmits(['change'])
 
 const allowedDomains = ref([])
 const newDomain = ref('')
 const configLoading = ref(false)
 const configError = ref('')
 const configSuccess = ref('')
+const lifecycleController = new AbortController()
+let successTimer = null
 
 const loadConfig = async () => {
+  if (lifecycleController.signal.aborted) return
   configLoading.value = true
   configError.value = ''
-  
+
   try {
-    const res = await fetch('/api/counter', {
+    const data = await requestJson('/api/counter', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${props.token}`
+        Authorization: `Bearer ${props.token}`
       },
+      signal: lifecycleController.signal,
       body: JSON.stringify({
         action: 'get_config'
       })
     })
-    
-    const data = await res.json()
-    
+    if (lifecycleController.signal.aborted) return
+
     if (data.code === 0) {
-      allowedDomains.value = data.data.allowedDomains
+      allowedDomains.value = Array.isArray(data.data?.allowedDomains) ? data.data.allowedDomains : []
     } else {
-      configError.value = data.message
+      configError.value = data.message || '读取域名配置失败'
     }
   } catch (e) {
-    configError.value = e.message
+    if (!lifecycleController.signal.aborted) configError.value = e.message
   } finally {
-    configLoading.value = false
+    if (!lifecycleController.signal.aborted) configLoading.value = false
   }
 }
 
 const saveConfig = async () => {
+  if (configLoading.value || lifecycleController.signal.aborted) return
   configLoading.value = true
   configError.value = ''
   configSuccess.value = ''
 
   try {
-    const res = await fetch('/api/counter', {
+    const data = await requestJson('/api/counter', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${props.token}`
+        Authorization: `Bearer ${props.token}`
       },
+      signal: lifecycleController.signal,
       body: JSON.stringify({
         action: 'set_config',
         allowedDomains: allowedDomains.value
       })
     })
-
-    const data = await res.json()
+    if (lifecycleController.signal.aborted) return
 
     if (data.code === 0) {
-      allowedDomains.value = data.data.allowedDomains
+      allowedDomains.value = Array.isArray(data.data?.allowedDomains) ? data.data.allowedDomains : []
       configSuccess.value = '配置已保存'
-      setTimeout(() => {
+      clearTimeout(successTimer)
+      successTimer = setTimeout(() => {
         configSuccess.value = ''
       }, 2000)
+      emit('change')
     } else {
-      configError.value = data.message
+      configError.value = data.message || '保存配置失败'
     }
   } catch (e) {
-    configError.value = e.message
+    if (!lifecycleController.signal.aborted) configError.value = e.message
   } finally {
-    configLoading.value = false
+    if (!lifecycleController.signal.aborted) configLoading.value = false
   }
 }
 
@@ -89,6 +98,11 @@ const removeDomain = (index) => {
 
 onMounted(() => {
   loadConfig()
+})
+
+onBeforeUnmount(() => {
+  lifecycleController.abort()
+  clearTimeout(successTimer)
 })
 
 defineExpose({ loadConfig })
@@ -124,6 +138,7 @@ defineExpose({ loadConfig })
           class="form-control field-compact min-w-0 flex-1"
         />
         <button 
+          type="button"
           @click="addDomain" 
           :disabled="configLoading" 
           class="button-success button-compact w-full min-w-16 shrink-0 sm:w-auto"
@@ -153,6 +168,7 @@ defineExpose({ loadConfig })
       </div>
 
       <button 
+        type="button"
         @click="saveConfig" 
         :disabled="configLoading" 
         class="button-secondary button-compact mt-1 w-full"
