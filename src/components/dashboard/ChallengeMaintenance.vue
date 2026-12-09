@@ -50,7 +50,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="surface-card p-5">
     <div class="flex items-center justify-between gap-2 mb-1">
-      <h3 class="text-base font-semibold text-white">Challenge 存储维护</h3>
+      <h3 class="text-base font-semibold text-white">临时凭证清理</h3>
       <span
         v-if="result?.hasMore"
         class="px-2 py-0.5 rounded text-xs bg-amber-500/10 border border-amber-500/20 text-amber-400"
@@ -65,7 +65,7 @@ onBeforeUnmount(() => {
       </span>
     </div>
     <p class="text-xs text-gray-500 mb-3">
-      分批回收已过期 60 秒以上的 Passkey 原始 Challenge（每批最多 100 条），不影响已绑定的凭证与防重放回执。
+      分批回收已过期 60 秒以上的 Passkey 临时 Challenge（每批最多 100 条），不影响已绑定的通行密钥与防重放记录。
     </p>
 
     <div class="space-y-3">

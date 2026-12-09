@@ -3,11 +3,12 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 import ConfirmModal from '../common/ConfirmModal.vue'
 
+import { base64URLDecode, base64URLEncode } from '../../utils/base64url.js'
 import { createPasskeyCeremony } from '../../utils/passkeyCeremony.js'
 import { requestJson } from '../../utils/requestJson.js'
 
 const props = defineProps(['token'])
-const emit = defineEmits(['change'])
+const emit = defineEmits(['passkey-state'])
 
 const loading = ref(false)
 const message = ref('')
@@ -18,17 +19,8 @@ const passkeyLabel = ref('')
 const editingCredentialId = ref('')
 const editingLabel = ref('')
 const deletingCredential = ref(null)
-const newToken = ref('')
-const oldToken = ref('')
-const authMethod = ref('passkey') // 'passkey' | 'token'
-const hasAdminToken = ref(false)
-const lifecycleController = new AbortController()
-let reloadTimer = null
-
-// Modal states
-const showSyncModal = ref(false)
-const showUpdateModal = ref(false)
 const showDeleteModal = ref(false)
+const lifecycleController = new AbortController()
 
 function isValidBase64Url(value) {
   return typeof value === 'string'
@@ -55,23 +47,6 @@ async function syncAcceptedCredentialsWithBrowser(meta, list) {
   }
 }
 
-const checkStatus = async () => {
-  try {
-    const data = await requestJson('/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: lifecycleController.signal,
-      body: JSON.stringify({ action: 'get_status' })
-    })
-    if (lifecycleController.signal.aborted) return
-    if (data.code === 0) {
-      hasAdminToken.value = !!data.data.hasAdminToken
-    }
-  } catch (e) {
-    if (!lifecycleController.signal.aborted) message.value = `状态检测失败: ${e.message}`
-  }
-}
-
 const checkPasskey = async () => {
   try {
     const headers = { 'Content-Type': 'application/json' }
@@ -89,15 +64,9 @@ const checkPasskey = async () => {
     })
     if (lifecycleController.signal.aborted) return
     const list = Array.isArray(data.data) ? data.data : []
-    if (data.code === 0 && list.length > 0) {
-      hasPasskey.value = true
-      credentials.value = list
-      authMethod.value = 'passkey'
-    } else {
-      hasPasskey.value = false
-      credentials.value = []
-      authMethod.value = 'token'
-    }
+    hasPasskey.value = data.code === 0 && list.length > 0
+    credentials.value = hasPasskey.value ? list : []
+    emit('passkey-state', hasPasskey.value)
     if (data.code === 0 && data.meta) {
       await syncAcceptedCredentialsWithBrowser(data.meta, list)
     }
@@ -106,14 +75,12 @@ const checkPasskey = async () => {
   }
 }
 
-onMounted(() => Promise.all([checkPasskey(), checkStatus()]))
+onMounted(checkPasskey)
 
 onBeforeUnmount(() => {
   lifecycleController.abort()
-  clearTimeout(reloadTimer)
 })
 
-// 添加 / 绑定新 Passkey（支持多设备并存）
 const handleBindPasskey = async () => {
   if (loading.value || lifecycleController.signal.aborted) return
   loading.value = true
@@ -178,7 +145,6 @@ const handleBindPasskey = async () => {
       passkeyLabel.value = ''
       message.value = 'Passkey 绑定成功！'
       await checkPasskey()
-      emit('change')
     } else {
       throw new Error(verifyData.message)
     }
@@ -273,7 +239,6 @@ const executeDeleteCredential = async () => {
       deletingCredential.value = null
       message.value = 'Passkey 已解绑成功'
       await checkPasskey()
-      emit('change')
     } else {
       throw new Error(data.message)
     }
@@ -287,214 +252,37 @@ const executeDeleteCredential = async () => {
   }
 }
 
-// Sync ADMIN_TOKEN to persistent storage
-const openSyncModal = () => {
-  showSyncModal.value = true
-}
-
-const executeSyncAdminToken = async () => {
-  if (loading.value || lifecycleController.signal.aborted) return
-  loading.value = true
-  message.value = ''
-
-  try {
-    const data = await requestJson('/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: lifecycleController.signal,
-      body: JSON.stringify({
-        action: 'syncAdminToken',
-        token: props.token
-      })
-    })
-    if (lifecycleController.signal.aborted) return
-    if (data.code === 0) {
-      showSyncModal.value = false
-      message.value = '管理员 Token 已同步，即将重新加载…'
-      reloadTimer = setTimeout(() => {
-        window.location.reload()
-      }, 1500)
-    } else {
-      throw new Error(data.message)
-    }
-  } catch (e) {
-    if (!lifecycleController.signal.aborted) message.value = `同步失败: ${e.message}`
-  } finally {
-    if (!lifecycleController.signal.aborted) loading.value = false
-  }
-}
-
-// 通过 Passkey 或旧 Token 更新 Token
-const openUpdateModal = () => {
-  if (!newToken.value) return
-
-  if (authMethod.value === 'passkey' && !hasPasskey.value) {
-    message.value = '请先绑定 Passkey'
-    return
-  }
-
-  if (authMethod.value === 'token' && !oldToken.value) {
-    message.value = '请输入旧 Token'
-    return
-  }
-
-  showUpdateModal.value = true
-}
-
-const executeUpdateToken = async () => {
-  if (loading.value || lifecycleController.signal.aborted) return
-  loading.value = true
-  message.value = ''
-  const method = authMethod.value
-  const requestedToken = newToken.value
-  const currentToken = oldToken.value
-  const ceremony = method === 'passkey' ? createPasskeyCeremony({ signal: lifecycleController.signal }) : null
-
-  try {
-    let managementToken = null
-
-    if (ceremony) {
-      const { options, challengeId } = await ceremony.generate('generateAuthenticationOptions', {
-        username: username.value,
-        purpose: 'management'
-      })
-      if (!ceremony.active) return
-
-      const credential = await ceremony.wait(navigator.credentials.get({
-        signal: ceremony.signal,
-        publicKey: {
-          ...options,
-          challenge: base64URLDecode(options.challenge),
-          allowCredentials: options.allowCredentials.map(c => ({
-            ...c,
-            id: base64URLDecode(c.id)
-          }))
-        }
-      }))
-      if (!ceremony.active) return
-
-      const tokenData = await requestJson('/api/passkey', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: ceremony.signal,
-        body: JSON.stringify({
-          action: 'generateManagementToken',
-          data: {
-            challengeId,
-            response: {
-              id: credential.id,
-              rawId: credential.id,
-              type: credential.type,
-              response: {
-                clientDataJSON: base64URLEncode(credential.response.clientDataJSON),
-                authenticatorData: base64URLEncode(credential.response.authenticatorData),
-                signature: base64URLEncode(credential.response.signature),
-                userHandle: credential.response.userHandle ? base64URLEncode(credential.response.userHandle) : null
-              }
-            }
-          }
-        })
-      })
-
-      if (!ceremony.active) return
-
-      if (tokenData.code !== 0) {
-        throw new Error(tokenData.message)
-      }
-      if (typeof tokenData.data?.managementToken !== 'string' || !tokenData.data.managementToken) {
-        throw new Error('Passkey 响应格式异常')
-      }
-
-      ceremony.complete()
-      managementToken = tokenData.data.managementToken
-    }
-
-    const updateBody = {
-      newToken: requestedToken
-    }
-
-    if (method === 'passkey') {
-      updateBody.managementToken = managementToken
-    } else {
-      updateBody.token = currentToken
-    }
-
-    const updateData = await requestJson('/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: lifecycleController.signal,
-      body: JSON.stringify(updateBody)
-    })
-
-    if (lifecycleController.signal.aborted) return
-
-    if (updateData.code === 0) {
-      showUpdateModal.value = false
-      message.value = 'Token 更新成功！即将重新加载...'
-      newToken.value = ''
-      oldToken.value = ''
-      reloadTimer = setTimeout(() => {
-        window.location.reload()
-      }, 1500)
-    } else {
-      throw new Error(updateData.message)
-    }
-  } catch (e) {
-    if (!lifecycleController.signal.aborted && (!ceremony || ceremony.active)) {
-      message.value = `更新失败: ${e.message}`
-      showUpdateModal.value = false
-    }
-  } finally {
-    ceremony?.cancel()
-    if (!lifecycleController.signal.aborted) loading.value = false
-  }
-}
-
 const formatDate = (ts) => {
   if (!ts) return ''
   return new Date(ts).toLocaleString('zh-CN')
-}
-
-function base64URLEncode(buffer) {
-  const bytes = new Uint8Array(buffer)
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i])
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '')
-}
-
-function base64URLDecode(base64url) {
-  const base64 = base64url.replace(/-/g, '+').replace(/_/g, '/')
-  const padding = base64.length % 4 === 0 ? '' : '='.repeat(4 - (base64.length % 4))
-  const binary = atob(base64 + padding)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i)
-  }
-  return bytes
 }
 </script>
 
 <template>
   <div class="surface-card p-5">
-    <div class="flex items-center justify-between mb-1">
-      <h3 class="text-base font-semibold text-white">Passkey 管理</h3>
-      <div v-if="hasPasskey" class="px-2 py-0.5 bg-green-500/10 border border-green-500/20 rounded text-green-400 text-xs flex items-center gap-1">
+    <div class="flex items-center justify-between gap-2 mb-1">
+      <h3 class="text-base font-semibold text-white">Passkey 通行密钥</h3>
+      <span
+        v-if="hasPasskey"
+        class="px-2 py-0.5 bg-green-500/10 border border-green-500/20 rounded text-green-400 text-xs inline-flex items-center gap-1"
+      >
         <svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
         </svg>
         已绑定 {{ credentials.length }} 把
-      </div>
-      <div v-else class="px-2 py-0.5 bg-dark-700/60 border border-dark-600/60 rounded text-gray-400 text-xs">
+      </span>
+      <span
+        v-else
+        class="px-2 py-0.5 bg-dark-700/60 border border-dark-600/60 rounded text-gray-400 text-xs"
+      >
         未绑定
-      </div>
+      </span>
     </div>
-    <p class="text-xs text-gray-500 mb-3">支持绑定多台设备或硬件安全密钥（RP 参数由服务端域名或 PASSKEY_* 环境变量控制）</p>
+    <p class="text-xs text-gray-500 mb-3">支持绑定多台设备或硬件安全密钥（最多 20 把），用于无密码登录与敏感操作校验</p>
 
     <div class="space-y-3">
       <!-- 已绑定凭证列表 -->
-      <div v-if="credentials.length > 0" class="space-y-2">
+      <div v-if="credentials.length > 0" class="space-y-2 max-h-60 overflow-y-auto pr-0.5">
         <div
           v-for="(cred, idx) in credentials"
           :key="cred.id"
@@ -574,7 +362,7 @@ function base64URLDecode(base64url) {
           v-model="passkeyLabel"
           type="text"
           maxlength="64"
-          placeholder="备注名称（可选，如 MacBook / YubiKey）"
+          placeholder="备注名称（可选，如 MacBook / 1Password / YubiKey）"
           class="form-control field-compact flex-1"
           @keyup.enter="handleBindPasskey"
         />
@@ -592,134 +380,30 @@ function base64URLDecode(base64url) {
         </button>
       </div>
 
-      <!-- Sync ADMIN_TOKEN to persistent storage -->
-      <div v-if="hasAdminToken" class="border-t border-dark-700 pt-2 mt-2">
-        <div class="flex items-center justify-between mb-1">
-          <p class="text-xs text-gray-500">环境变量同步</p>
-          <div class="px-2 py-0.5 bg-amber-500/10 border border-amber-500/20 rounded text-amber-400 text-xs flex items-center gap-1">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-            ADMIN_TOKEN
-          </div>
-        </div>
-        <p class="text-xs text-gray-600 mb-2">使用环境变量 ADMIN_TOKEN 更新已保存的管理员 Token</p>
-        <button
-          type="button"
-          :disabled="loading"
-          class="button-warning-outline button-compact w-full"
-          @click="openSyncModal"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
-          <span>同步管理员 Token</span>
-        </button>
-      </div>
-
-      <!-- 更新 Token（无论是否绑定 Passkey 均支持旧 Token 更新；已绑定 Passkey 时可切换为 Passkey 验证） -->
-      <div class="border-t border-dark-700 pt-2 mt-2">
-        <div class="flex items-center justify-between mb-2">
-          <p class="text-xs text-gray-500">更新管理员 Token</p>
-          <div v-if="hasPasskey" class="inline-flex rounded-md border border-control-border bg-control p-0.5 text-xs">
-            <button
-              type="button"
-              class="px-2 py-0.5 rounded transition-colors"
-              :class="authMethod === 'passkey' ? 'bg-primary/15 text-primary font-medium' : 'text-gray-500 hover:text-gray-300'"
-              @click="authMethod = 'passkey'"
-            >Passkey</button>
-            <button
-              type="button"
-              class="px-2 py-0.5 rounded transition-colors"
-              :class="authMethod === 'token' ? 'bg-primary/15 text-primary font-medium' : 'text-gray-500 hover:text-gray-300'"
-              @click="authMethod = 'token'"
-            >旧 Token</button>
-          </div>
-        </div>
-
-        <div class="space-y-2">
-          <input
-            v-if="authMethod === 'token' || !hasPasskey"
-            v-model="oldToken"
-            type="password"
-            placeholder="输入当前旧 Token"
-            class="form-control field-compact w-full"
-          />
-
-          <input
-            v-model="newToken"
-            type="password"
-            placeholder="输入新 Token"
-            class="form-control field-compact w-full"
-          />
-          <button
-            type="button"
-            :disabled="loading || !newToken || ((authMethod === 'token' || !hasPasskey) && !oldToken)"
-            class="button-secondary button-compact w-full"
-            @click="openUpdateModal"
-          >
-            <span>{{ authMethod === 'passkey' && hasPasskey ? '验证 Passkey 并更新' : '更新 Token' }}</span>
-          </button>
-        </div>
-      </div>
-
       <div
         v-if="message"
-        class="p-1.5 rounded text-xs text-center"
-        :class="message.includes('成功') ? 'text-green-400' : 'text-red-400'"
+        class="p-2.5 rounded-lg text-xs text-center"
+        :class="message.includes('成功') ? 'bg-green-500/10 text-green-400 border border-green-500/20' : 'bg-red-500/10 text-red-400 border border-red-500/20'"
       >
         {{ message }}
       </div>
     </div>
   </div>
 
-  <!-- 解绑单个 Passkey 确认弹窗 -->
+  <!-- 解绑确认 Modal -->
   <ConfirmModal
     v-model:show="showDeleteModal"
-    title="解绑 Passkey"
+    title="确认解绑 Passkey"
     variant="danger"
     confirm-text="确认解绑"
     :loading="loading"
     @confirm="executeDeleteCredential"
   >
     <p class="text-gray-400 text-sm leading-relaxed">
-      确定要解绑 <span class="text-white font-semibold">{{ deletingCredential?.label || '该 Passkey' }}</span> 吗？解绑后该设备将无法直接用于 Passkey 登录。
+      即将解绑设备 <span class="text-white font-semibold">{{ deletingCredential?.label || '未命名 Passkey' }}</span>。解绑后该密钥将无法用于登录或管理操作。
     </p>
-  </ConfirmModal>
-
-  <!-- Sync ADMIN_TOKEN Modal -->
-  <ConfirmModal
-    v-model:show="showSyncModal"
-    title="同步 ADMIN_TOKEN"
-    variant="warning"
-    confirm-text="确认覆盖"
-    :loading="loading"
-    @confirm="executeSyncAdminToken"
-  >
-    <p class="text-gray-400 text-sm leading-relaxed">
-      确定使用环境变量 <span class="text-amber-400 font-mono">ADMIN_TOKEN</span> 覆盖已保存的管理员 Token 吗？
+    <p v-if="credentials.length <= 1" class="mt-3 text-amber-400 text-xs">
+      注意：这是当前唯一绑定的 Passkey，解绑后将仅能通过管理员 Token 登录。
     </p>
-    <div class="mt-4 p-3 surface-subcard text-xs text-gray-400">
-      <p>更新后需要重新登录。</p>
-    </div>
-  </ConfirmModal>
-
-  <!-- Update Token Modal -->
-  <ConfirmModal
-    v-model:show="showUpdateModal"
-    title="危险操作确认"
-    variant="warning"
-    confirm-text="确认更新"
-    :loading="loading"
-    @confirm="executeUpdateToken"
-  >
-    <p class="text-gray-400 text-sm leading-relaxed">
-      您正在尝试更新 Token。此操作将 <span class="text-amber-400 font-bold">使当前 Token 失效</span>，更新后需要重新登录。
-    </p>
-    <div class="mt-4 p-3 surface-subcard text-xs text-gray-400">
-      <p v-if="authMethod === 'passkey' && hasPasskey">将使用 Passkey 验证身份后更新 Token。</p>
-      <p v-else>将使用旧 Token 验证身份后更新 Token。</p>
-      <p class="mt-1 text-amber-400">注意：请确保牢记新的 Token，更新后旧 Token 将无法使用。</p>
-    </div>
   </ConfirmModal>
 </template>

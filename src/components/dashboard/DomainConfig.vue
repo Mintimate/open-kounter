@@ -45,8 +45,49 @@ const loadConfig = async () => {
   }
 }
 
+const isValidHostname = (raw) => {
+  if (!raw || /[\s/:@?#\\*]/.test(raw)) return false
+  try {
+    const url = new URL(`https://${raw}`)
+    const hostname = url.hostname
+    if (url.pathname !== '/' || hostname.length > 253) return false
+    return hostname.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+  } catch {
+    return false
+  }
+}
+
+const isValidDomainEntry = (raw) => {
+  const value = String(raw || '').trim()
+  if (!value) return false
+  if (value === '*') return true
+  if (value.startsWith('*.')) return isValidHostname(value.slice(2))
+  if (/^https?:\/\//i.test(value)) {
+    if (!/^https?:\/\/[^/?#@]+\/?$/i.test(value) || /[\s\\]/.test(value)) return false
+    try {
+      const url = new URL(value)
+      return !url.username && !url.password && url.pathname === '/' && !url.hostname.includes('*')
+    } catch {
+      return false
+    }
+  }
+  return isValidHostname(value)
+}
+
+const formatDomainError = (message) => {
+  if (message === 'Invalid allowed domain') {
+    return '域名格式无效，请检查列表：支持域名（如 mintimate.cn）、通配子域（*.mintimate.cn）、完整来源（https://mintimate.cn）或 *'
+  }
+  return message || '保存配置失败'
+}
+
 const saveConfig = async () => {
   if (configLoading.value || lifecycleController.signal.aborted) return
+  const invalidItem = allowedDomains.value.find((item) => !isValidDomainEntry(item))
+  if (invalidItem !== undefined) {
+    configError.value = `「${invalidItem}」格式无效：请填写域名（如 mintimate.cn）、通配子域（*.mintimate.cn）、完整来源（https://mintimate.cn）或 *`
+    return
+  }
   configLoading.value = true
   configError.value = ''
   configSuccess.value = ''
@@ -75,19 +116,25 @@ const saveConfig = async () => {
       }, 2000)
       emit('change')
     } else {
-      configError.value = data.message || '保存配置失败'
+      configError.value = formatDomainError(data.message)
     }
   } catch (e) {
-    if (!lifecycleController.signal.aborted) configError.value = e.message
+    if (!lifecycleController.signal.aborted) configError.value = formatDomainError(e.message)
   } finally {
     if (!lifecycleController.signal.aborted) configLoading.value = false
   }
 }
 
 const addDomain = () => {
-  if (!newDomain.value.trim()) return
-  if (!allowedDomains.value.includes(newDomain.value.trim())) {
-    allowedDomains.value.push(newDomain.value.trim())
+  const value = newDomain.value.trim()
+  if (!value) return
+  if (!isValidDomainEntry(value)) {
+    configError.value = `「${value}」格式无效：支持域名（如 mintimate.cn）、通配子域（*.mintimate.cn）、完整来源（https://mintimate.cn）或 *`
+    return
+  }
+  configError.value = ''
+  if (!allowedDomains.value.includes(value)) {
+    allowedDomains.value.push(value)
     newDomain.value = ''
   }
 }
@@ -121,19 +168,15 @@ defineExpose({ loadConfig })
         {{ allowedDomains.length > 0 ? `已限制 ${allowedDomains.length} 项` : '允许全部来源' }}
       </span>
     </div>
-    <p class="text-xs text-gray-500 mb-3">配置允许调用计数递增接口的来源域名</p>
-    
-    <div class="mb-3 rounded-lg border border-primary/20 bg-primary/10 px-3 py-2">
-      <p class="text-xs leading-relaxed text-primary">
-        留空或 <code>*</code> 允许所有。填写完整来源（如 https://example.com），或用 <code>*.example.com</code> 仅允许其子域名。
-      </p>
-    </div>
+    <p class="text-xs text-gray-500 mb-3">
+      留空或 <code class="text-primary">*</code> 允许全部来源；支持域名（<code class="font-mono">example.com</code>）、通配子域（<code class="font-mono">*.example.com</code>）或完整来源（<code class="font-mono">https://example.com</code>）
+    </p>
 
     <div class="space-y-3">
       <div class="flex flex-col sm:flex-row gap-2">
         <input 
           v-model="newDomain" 
-          placeholder="https://example.com"
+          placeholder="example.com / *.example.com / https://example.com"
           @keyup.enter="addDomain"
           class="form-control field-compact min-w-0 flex-1"
         />

@@ -16,11 +16,9 @@ const router = useRouter()
 const token = ref(localStorage.getItem('open_kounter_token') || '')
 const isLoggedIn = ref(false)
 const isLoading = ref(true)
-const storageMode = ref('')
 const themeMode = ref(getStoredThemeMode())
 const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
 
-const oidcMessage = ref('')
 const authMessage = ref('')
 const lifecycleController = new AbortController()
 let tokenCheckController = null
@@ -37,12 +35,6 @@ const handleSystemThemeChange = ({ matches }) => {
   }
 }
 
-const handleStorageMode = (mode) => {
-  if (mode === 'blob' || mode === 'postgresql') {
-    storageMode.value = mode
-  }
-}
-
 const handleLogin = (newToken) => {
   if (lifecycleController.signal.aborted) return
   tokenCheckController?.abort()
@@ -56,7 +48,6 @@ const handleLogin = (newToken) => {
 const handleLogout = () => {
   tokenCheckController?.abort()
   token.value = ''
-  storageMode.value = ''
   localStorage.removeItem('open_kounter_token')
   isLoggedIn.value = false
   authMessage.value = ''
@@ -64,11 +55,6 @@ const handleLogout = () => {
 }
 
 const isNotFoundPage = computed(() => route.name === 'NotFound')
-const storageBadgeLabel = computed(() => {
-  if (storageMode.value === 'postgresql') return 'PostgreSQL'
-  if (storageMode.value === 'blob') return 'Blob'
-  return ''
-})
 
 const verifyStoredToken = async () => {
   if (!token.value || lifecycleController.signal.aborted) return
@@ -88,7 +74,6 @@ const verifyStoredToken = async () => {
     })
     if (controller.signal.aborted || lifecycleController.signal.aborted || token.value !== checkedToken) return
     if (data.code === 0 && data.data?.authorized === true) {
-      handleStorageMode(data.data.storageMode)
       isLoggedIn.value = true
     } else if (data.code === 1000 && ['Invalid token or unauthorized', 'Not initialized'].includes(data.message)) {
       // Only explicit credential rejection may remove a saved token.
@@ -116,50 +101,6 @@ onMounted(async () => {
   // 等待路由就绪，防止 404 页面判定错误
   await router.isReady()
   if (lifecycleController.signal.aborted) return
-
-  // 处理 OIDC 回调参数
-  const urlParams = new URLSearchParams(window.location.search)
-  const oidcSession = urlParams.get('oidc_session')
-  const oidcBound = urlParams.get('oidc_bound')
-  const oidcError = urlParams.get('oidc_error')
-
-  // 清理 URL 参数
-  if (oidcSession || oidcBound || oidcError) {
-    window.history.replaceState({}, '', '/')
-  }
-
-  if (oidcError) {
-    oidcMessage.value = `OIDC 错误: ${oidcError}`
-    isLoading.value = false
-    return
-  }
-
-  if (oidcBound === 'true') {
-    oidcMessage.value = 'OIDC 身份绑定成功！'
-  }
-
-  if (oidcSession) {
-    try {
-      const data = await requestJson('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'oidc_verify', oidcSession }),
-        signal: lifecycleController.signal
-      })
-      if (lifecycleController.signal.aborted) return
-      if (data.code === 0 && typeof data.data?.token === 'string' && data.data.token) {
-        handleStorageMode(data.data.storageMode)
-        handleLogin(data.data.token)
-        isLoading.value = false
-        return
-      } else {
-        oidcMessage.value = data.message || 'OIDC 登录失败'
-      }
-    } catch (e) {
-      if (lifecycleController.signal.aborted) return
-      oidcMessage.value = `OIDC 登录验证失败：${e.message}。请重新发起 OIDC 登录。`
-    }
-  }
 
   if (token.value) {
     await verifyStoredToken()
@@ -198,25 +139,6 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="flex items-center gap-2">
-            <span
-              v-if="storageBadgeLabel"
-              role="status"
-              :title="`当前存储引擎：${storageMode === 'postgresql' ? 'Makers PostgreSQL' : 'EdgeOne Blob'}`"
-              class="inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium select-none"
-              :class="storageMode === 'postgresql'
-                ? 'border-primary/30 bg-primary/10 text-primary'
-                : 'border-control-border bg-control text-gray-300'"
-            >
-              <svg v-if="storageMode === 'postgresql'" xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
-              </svg>
-              <svg v-else xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
-              </svg>
-              <span class="hidden sm:inline">存储:</span>
-              <span>{{ storageBadgeLabel }}</span>
-            </span>
-
             <ThemeSwitcher :model-value="themeMode" @update:model-value="setThemeMode" />
             <button
               class="button-secondary button-compact group sm:px-3"
@@ -237,20 +159,6 @@ onBeforeUnmount(() => {
           <p>{{ authMessage }}</p>
           <button v-if="token" class="button-secondary button-compact" @click="verifyStoredToken">重试验证已保存的 Token</button>
         </div>
-        <!-- OIDC 消息提示 -->
-        <div
-          v-if="oidcMessage && !isLoggedIn"
-          class="mb-6 max-w-md mx-auto p-4 rounded-xl text-sm text-center flex items-center justify-center gap-2"
-          :class="oidcMessage.includes('成功') ? 'bg-green-500/10 text-green-400 border border-green-500/20' : 'bg-red-500/10 text-red-400 border border-red-500/20'"
-        >
-          <svg v-if="oidcMessage.includes('成功')" xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          <svg v-else xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          {{ oidcMessage }}
-        </div>
 
         <router-view v-slot="{ Component }">
           <transition
@@ -267,7 +175,6 @@ onBeforeUnmount(() => {
               :token="token"
               :isLoggedIn="isLoggedIn"
               @login="handleLogin"
-              @storage-mode="handleStorageMode"
             />
           </transition>
         </router-view>
