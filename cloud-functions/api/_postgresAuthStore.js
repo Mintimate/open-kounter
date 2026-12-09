@@ -55,11 +55,15 @@ export function createPostgresAuthStore(env) {
       const raw = await rpc('get_state')
       checkResponse(raw && typeof raw === 'object' && !Array.isArray(raw)
         && (raw.token === null || (typeof raw.token === 'string' && raw.token.length > 0))
-        && Array.isArray(raw.allowedDomains) && raw.allowedDomains.every(d => typeof d === 'string'))
+        && Array.isArray(raw.allowedDomains) && raw.allowedDomains.every(d => typeof d === 'string')
+        && (raw.ignoredTargets === undefined || (Array.isArray(raw.ignoredTargets) && raw.ignoredTargets.every(t => typeof t === 'string')))
+        && (raw.lastChallengeCleanup === undefined || raw.lastChallengeCleanup === null || (typeof raw.lastChallengeCleanup === 'object' && !Array.isArray(raw.lastChallengeCleanup))))
       const token = raw.token
       return {
         token,
         allowedDomains: raw.allowedDomains,
+        ignoredTargets: Array.isArray(raw.ignoredTargets) ? raw.ignoredTargets : [],
+        lastChallengeCleanup: raw.lastChallengeCleanup ?? null,
         initializedAt: token ? readSafeInt(raw.initializedAt) : 0,
         updatedAt: readSafeInt(raw.updatedAt),
         version: typeof raw.version === 'string' && raw.version ? raw.version : '3.0',
@@ -84,6 +88,12 @@ export function createPostgresAuthStore(env) {
     async setAllowedDomains(allowedDomains) {
       const saved = await rpc('set_allowed_domains', { allowedDomains, now: Date.now() })
       checkResponse(Array.isArray(saved) && saved.every(d => typeof d === 'string'))
+      return saved
+    },
+
+    async setIgnoredTargets(ignoredTargets) {
+      const saved = await rpc('set_ignored_targets', { ignoredTargets, now: Date.now() })
+      checkResponse(Array.isArray(saved) && saved.every(t => typeof t === 'string'))
       return saved
     },
 
@@ -169,8 +179,14 @@ export function createPostgresAuthStore(env) {
       checkResponse(await rpc('ephemeral_cancel', { kind, id }) === true)
     },
 
-    async cleanupExpiredChallenges() {
-      const result = await rpc('cleanup_challenges', { expiredBefore: Date.now() - 60_000, limit: 100 })
+    async cleanupExpiredChallenges(source = 'manual') {
+      const now = Date.now()
+      const result = await rpc('cleanup_challenges', {
+        expiredBefore: now - 60_000,
+        now,
+        source: source === 'scheduled' ? 'scheduled' : 'manual',
+        limit: 100
+      })
       checkResponse(result && typeof result === 'object' && typeof result.hasMore === 'boolean')
       return {
         scanned: readSafeInt(result.scanned),

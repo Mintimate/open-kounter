@@ -35,6 +35,8 @@ CREATE TABLE public.open_kounter_system_config (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   admin_token text CHECK (admin_token IS NULL OR admin_token <> ''),
   allowed_domains jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(allowed_domains) = 'array'),
+  ignored_targets jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(ignored_targets) = 'array'),
+  last_challenge_cleanup jsonb CHECK (last_challenge_cleanup IS NULL OR jsonb_typeof(last_challenge_cleanup) = 'object'),
   initialized_at bigint NOT NULL DEFAULT 0 CHECK (initialized_at BETWEEN 0 AND 9007199254740991),
   updated_at bigint NOT NULL DEFAULT 0 CHECK (updated_at BETWEEN 0 AND 9007199254740991),
   version text NOT NULL DEFAULT '3.0' CHECK (version <> '')

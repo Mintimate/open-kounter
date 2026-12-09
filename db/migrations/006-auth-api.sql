@@ -17,6 +17,8 @@ BEGIN
     RETURN jsonb_build_object(
       'token', cfg.admin_token,
       'allowedDomains', coalesce(cfg.allowed_domains, '[]'::jsonb),
+      'ignoredTargets', coalesce(cfg.ignored_targets, '[]'::jsonb),
+      'lastChallengeCleanup', cfg.last_challenge_cleanup,
       'initializedAt', coalesce(cfg.initialized_at, 0),
       'updatedAt', coalesce(cfg.updated_at, 0),
       'version', coalesce(cfg.version, '3.0'),
@@ -81,7 +83,7 @@ BEGIN
 
   PERFORM pg_advisory_xact_lock_shared(shared_lock);
 
-  IF op IN ('init_token', 'sync_admin_token', 'update_token', 'set_allowed_domains') THEN
+  IF op IN ('init_token', 'sync_admin_token', 'update_token', 'set_allowed_domains', 'set_ignored_targets') THEN
     stamp := public.open_kounter_uint_v1(payload->'now');
     INSERT INTO public.open_kounter_system_config (singleton) VALUES (true) ON CONFLICT DO NOTHING;
     SELECT * INTO cfg FROM public.open_kounter_system_config WHERE singleton FOR UPDATE;
@@ -108,6 +110,10 @@ BEGIN
       UPDATE public.open_kounter_system_config SET admin_token = payload->>'newToken',
         initialized_at = CASE WHEN initialized_at > 0 THEN initialized_at ELSE stamp END, updated_at = stamp WHERE singleton;
       RETURN 'true'::jsonb;
+    ELSIF op = 'set_ignored_targets' THEN
+      IF jsonb_typeof(payload->'ignoredTargets') IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'Invalid ignoredTargets'; END IF;
+      UPDATE public.open_kounter_system_config SET ignored_targets = payload->'ignoredTargets', updated_at = stamp WHERE singleton;
+      RETURN payload->'ignoredTargets';
     END IF;
     IF jsonb_typeof(payload->'allowedDomains') IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'Invalid allowedDomains'; END IF;
     UPDATE public.open_kounter_system_config SET allowed_domains = payload->'allowedDomains', updated_at = stamp WHERE singleton;

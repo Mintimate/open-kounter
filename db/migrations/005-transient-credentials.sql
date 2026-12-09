@@ -48,6 +48,7 @@ BEGIN
 
   IF op = 'cleanup_challenges' THEN
     expired_before := public.open_kounter_uint_v1(payload->'expiredBefore');
+    stamp := CASE WHEN payload ? 'now' THEN public.open_kounter_uint_v1(payload->'now') ELSE expired_before + 60000 END;
     page_size := public.open_kounter_uint_v1(coalesce(payload->'limit', '100'::jsonb));
     IF page_size NOT BETWEEN 1 AND 100 THEN RAISE EXCEPTION 'Invalid cleanup batch limit'; END IF;
     WITH batch AS MATERIALIZED (
@@ -70,6 +71,9 @@ BEGIN
           AND NOT EXISTS (SELECT 1 FROM removed r WHERE r.token_id = t.token_id)
       )
     ) INTO result;
+    INSERT INTO public.open_kounter_system_config (singleton, last_challenge_cleanup)
+    VALUES (true, result || jsonb_build_object('at', stamp, 'source', CASE WHEN payload->>'source' = 'scheduled' THEN 'scheduled' ELSE 'manual' END))
+    ON CONFLICT (singleton) DO UPDATE SET last_challenge_cleanup = EXCLUDED.last_challenge_cleanup;
     RETURN result;
   END IF;
 
