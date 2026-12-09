@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { requestJson } from '../../utils/requestJson.js'
 
@@ -8,7 +8,31 @@ const props = defineProps(['token'])
 const loading = ref(false)
 const error = ref('')
 const result = ref(null)
+const lastCleanup = ref(null)
+const scheduledEnabled = ref(false)
 const lifecycleController = new AbortController()
+
+const loadStatus = async () => {
+  if (!props.token || lifecycleController.signal.aborted) return
+  try {
+    const response = await requestJson('/api/maintenance/challenges', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${props.token}`
+      },
+      body: JSON.stringify({ action: 'status' }),
+      signal: lifecycleController.signal
+    })
+    if (lifecycleController.signal.aborted) return
+    if (response.code === 0 && response.data) {
+      lastCleanup.value = response.data.lastCleanup ?? null
+      scheduledEnabled.value = response.data.scheduledEnabled === true
+    }
+  } catch {
+    // Non-blocking status lookup; manual cleanup remains available.
+  }
+}
 
 const runCleanup = async () => {
   if (loading.value || lifecycleController.signal.aborted) return
@@ -28,6 +52,7 @@ const runCleanup = async () => {
     if (lifecycleController.signal.aborted) return
     if (response.code === 0 && response.data) {
       result.value = response.data
+      lastCleanup.value = { ...response.data, at: Date.now(), source: 'manual' }
     } else {
       error.value = response.message || '清理任务执行失败'
     }
@@ -42,6 +67,13 @@ const runCleanup = async () => {
   }
 }
 
+const formatTime = (ts) => {
+  if (!ts) return ''
+  return new Date(ts).toLocaleString('zh-CN')
+}
+
+onMounted(loadStatus)
+
 onBeforeUnmount(() => {
   lifecycleController.abort()
 })
@@ -49,7 +81,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="surface-card p-5">
-    <div class="flex items-center justify-between gap-2 mb-1">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
       <h3 class="text-base font-semibold text-white">临时凭证清理</h3>
       <span
         v-if="result?.hasMore"
@@ -58,10 +90,13 @@ onBeforeUnmount(() => {
         仍有待续扫批次
       </span>
       <span
-        v-else-if="result"
-        class="px-2 py-0.5 rounded text-xs bg-green-500/10 border border-green-500/20 text-green-400"
+        v-else
+        class="px-2 py-0.5 rounded text-xs border"
+        :class="scheduledEnabled
+          ? 'bg-green-500/10 border-green-500/20 text-green-400'
+          : 'bg-dark-700/60 border-dark-600/60 text-gray-400'"
       >
-        已完成全扫
+        {{ scheduledEnabled ? '每日定时清理已启用' : '仅手动清理' }}
       </span>
     </div>
     <p class="text-xs text-gray-500 mb-3">
@@ -69,6 +104,17 @@ onBeforeUnmount(() => {
     </p>
 
     <div class="space-y-3">
+      <div v-if="lastCleanup" class="surface-subcard px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-400">
+        <span>
+          上次{{ lastCleanup.source === 'scheduled' ? '自动定时' : '手动' }}清理：
+          <span class="text-gray-200 tabular-nums">{{ formatTime(lastCleanup.at) }}</span>
+        </span>
+        <span class="tabular-nums">
+          扫描 <strong class="text-white">{{ lastCleanup.scanned ?? 0 }}</strong> · 回收
+          <strong class="text-success">{{ lastCleanup.deleted ?? 0 }}</strong>
+        </span>
+      </div>
+
       <button
         type="button"
         :disabled="loading"

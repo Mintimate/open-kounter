@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, ref } from 'vue'
 
+import BaseSelect from '../common/BaseSelect.vue'
+
 import {
   buildIntegrationSnippets,
   DEFAULT_BASE_URL,
@@ -26,6 +28,45 @@ const guideData = computed(() => buildIntegrationSnippets({
   target: sampleTarget.value,
   format: codeFormat.value
 }))
+
+const badgeTarget = ref('site-pv')
+const badgeLabel = ref('Visits')
+const badgeColor = ref('blue')
+const badgeStyle = ref('flat')
+const badgeCompact = ref(false)
+
+const BADGE_COLORS = [
+  { id: 'blue', name: '蓝色', dotClass: 'bg-primary' },
+  { id: 'emerald', name: '绿色', dotClass: 'bg-success' },
+  { id: 'purple', name: '紫色', dotClass: 'bg-purple-500' },
+  { id: 'amber', name: '琥珀', dotClass: 'bg-amber-500' },
+  { id: 'rose', name: '玫红', dotClass: 'bg-danger' },
+  { id: 'slate', name: '石板灰', dotClass: 'bg-gray-500' }
+]
+
+const BADGE_STYLES = [
+  { value: 'flat', label: '圆角 (flat)' },
+  { value: 'flat-square', label: '直角 (square)' },
+  { value: 'pill', label: '胶囊 (pill)' }
+]
+
+const badgeQuery = computed(() => {
+  const params = new URLSearchParams()
+  params.set('target', badgeTarget.value.trim() || 'site-pv')
+  if (badgeLabel.value.trim() && badgeLabel.value.trim() !== 'Visits') {
+    params.set('label', badgeLabel.value.trim())
+  }
+  if (badgeColor.value !== 'blue') params.set('color', badgeColor.value)
+  if (badgeStyle.value !== 'flat') params.set('style', badgeStyle.value)
+  if (badgeCompact.value) params.set('compact', '1')
+  return params.toString()
+})
+
+const badgePreviewPath = computed(() => `/api/badge?${badgeQuery.value}`)
+const badgeFullUrl = computed(() => `${guideData.value.baseUrl}/api/badge?${badgeQuery.value}`)
+const badgeJsonUrl = computed(() => `${guideData.value.baseUrl}/api/badge?${badgeQuery.value}&format=json`)
+const badgeMarkdown = computed(() => `![${badgeLabel.value.trim() || 'Visits'}](${badgeFullUrl.value})`)
+const badgeHtml = computed(() => `<img src="${badgeFullUrl.value}" alt="${badgeLabel.value.trim() || 'Visits'}" />`)
 
 const toggleResponse = (id) => {
   expandedResponses.value = {
@@ -338,7 +379,137 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <!-- 分区三：站点接入要点与 AI Skill 迁移 -->
+    <!-- 分区三：动态 SVG 访问量徽章生成器 -->
+    <section class="surface-card p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="text-base font-semibold text-white">动态 SVG 访问量徽章</h3>
+          <p class="text-xs text-gray-500 mt-0.5">
+            直接嵌入 GitHub README、个人主页或博客页脚，无需 JavaScript，支持原生 SVG 与 Shields.io JSON 端点
+          </p>
+        </div>
+        <div class="surface-subcard px-3 py-2 flex items-center gap-2">
+          <span class="text-[11px] text-gray-500">实时预览</span>
+          <img :src="badgePreviewPath" :alt="badgeLabel || 'Visits'" class="h-5" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 gap-3 md:grid-cols-4">
+        <div class="space-y-1">
+          <label class="text-xs text-gray-400">目标 Target Key</label>
+          <input
+            v-model="badgeTarget"
+            type="text"
+            placeholder="site-pv"
+            class="form-control field-compact w-full font-mono"
+          />
+          <div class="flex flex-wrap gap-1 pt-0.5">
+            <button
+              v-for="preset in ['site-pv', 'site-uv', '/']"
+              :key="preset"
+              type="button"
+              class="rounded border border-control-border bg-control px-1.5 py-0.5 text-[11px] font-mono text-gray-400 hover:text-primary"
+              @click="badgeTarget = preset"
+            >
+              {{ preset }}
+            </button>
+          </div>
+        </div>
+
+        <div class="space-y-1">
+          <label class="text-xs text-gray-400">徽章标签文案</label>
+          <input
+            v-model="badgeLabel"
+            type="text"
+            maxlength="40"
+            placeholder="Visits"
+            class="form-control field-compact w-full"
+          />
+        </div>
+
+        <div class="space-y-1">
+          <label class="text-xs text-gray-400">样式与数字格式</label>
+          <div class="flex items-center gap-2.5">
+            <BaseSelect
+              v-model="badgeStyle"
+              :options="BADGE_STYLES"
+              aria-label="选择徽章样式"
+              min-width-class="flex-1 min-w-32"
+            />
+            <label class="inline-flex items-center gap-1.5 text-xs text-gray-400 shrink-0 cursor-pointer select-none">
+              <input v-model="badgeCompact" type="checkbox" class="rounded border-control-border" />
+              <span>紧凑 (1.2k)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="space-y-1">
+          <label class="text-xs text-gray-400">主题色</label>
+          <div class="flex flex-wrap items-center gap-1.5 pt-1">
+            <button
+              v-for="c in BADGE_COLORS"
+              :key="c.id"
+              type="button"
+              :title="c.name"
+              class="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors"
+              :class="badgeColor === c.id
+                ? 'border-primary/40 bg-primary/10 text-primary font-medium'
+                : 'border-control-border bg-control text-gray-400 hover:text-gray-200'"
+              @click="badgeColor = c.id"
+            >
+              <span class="h-2 w-2 rounded-full" :class="c.dotClass"></span>
+              <span>{{ c.name }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 gap-2.5 lg:grid-cols-3">
+        <div class="surface-subcard p-3 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-medium text-gray-300">Markdown</span>
+            <button
+              type="button"
+              class="button-secondary button-compact"
+              @click="copyText('badge-md', badgeMarkdown)"
+            >
+              {{ copiedId === 'badge-md' ? '已复制' : '复制' }}
+            </button>
+          </div>
+          <pre class="text-[11px] font-mono text-gray-200 overflow-x-auto"><code>{{ badgeMarkdown }}</code></pre>
+        </div>
+
+        <div class="surface-subcard p-3 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-medium text-gray-300">HTML</span>
+            <button
+              type="button"
+              class="button-secondary button-compact"
+              @click="copyText('badge-html', badgeHtml)"
+            >
+              {{ copiedId === 'badge-html' ? '已复制' : '复制' }}
+            </button>
+          </div>
+          <pre class="text-[11px] font-mono text-gray-200 overflow-x-auto"><code>{{ badgeHtml }}</code></pre>
+        </div>
+
+        <div class="surface-subcard p-3 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-medium text-gray-300">Shields.io Endpoint JSON</span>
+            <button
+              type="button"
+              class="button-secondary button-compact"
+              @click="copyText('badge-json', badgeJsonUrl)"
+            >
+              {{ copiedId === 'badge-json' ? '已复制' : '复制' }}
+            </button>
+          </div>
+          <pre class="text-[11px] font-mono text-gray-200 overflow-x-auto"><code>{{ badgeJsonUrl }}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 分区四：站点接入要点与 AI Skill 迁移 -->
     <section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
       <div class="surface-card p-5 space-y-3">
         <h3 class="text-base font-semibold text-white">站点接入与数据约束</h3>

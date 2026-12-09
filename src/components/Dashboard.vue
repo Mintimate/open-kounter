@@ -6,10 +6,10 @@ import AnalyticsOverview from './dashboard/AnalyticsOverview.vue'
 import ChallengeMaintenance from './dashboard/ChallengeMaintenance.vue'
 import CounterList from './dashboard/CounterList.vue'
 import DataBackup from './dashboard/DataBackup.vue'
+import DiagnosticsPanel from './dashboard/DiagnosticsPanel.vue'
 import DomainConfig from './dashboard/DomainConfig.vue'
 import IntegrationGuide from './dashboard/IntegrationGuide.vue'
 import PasskeyManager from './dashboard/PasskeyManager.vue'
-import SingleCounterManager from './dashboard/SingleCounterManager.vue'
 
 defineProps(['token'])
 
@@ -21,15 +21,21 @@ const activePrefix = ref('')
 const hasPasskey = ref(false)
 const counterListRef = ref(null)
 const domainConfigRef = ref(null)
+const diagnosticsRef = ref(null)
 const listAnchorRef = ref(null)
 
 const handleRefreshList = () => {
   counterListRef.value?.loadCounters()
 }
 
+const handleRefreshDiagnostics = () => {
+  diagnosticsRef.value?.runDiagnostics()
+}
+
 const handleFullRefresh = () => {
   handleRefreshList()
   domainConfigRef.value?.loadConfig()
+  handleRefreshDiagnostics()
 }
 
 const scrollToCounterList = () => {
@@ -166,6 +172,7 @@ const handleSelectTarget = (target) => {
         <DomainConfig
           ref="domainConfigRef"
           :token="token"
+          @change="handleRefreshDiagnostics"
         />
       </div>
 
@@ -175,9 +182,9 @@ const handleSelectTarget = (target) => {
           :token="token"
           @refresh="handleFullRefresh"
         />
-        <SingleCounterManager
+        <DiagnosticsPanel
+          ref="diagnosticsRef"
           :token="token"
-          @refresh="handleRefreshList"
         />
         <ChallengeMaintenance :token="token" />
       </div>
