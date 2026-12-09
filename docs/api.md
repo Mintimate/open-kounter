@@ -59,6 +59,18 @@
 - **限制**: `requests` 最多 100 项，每项必须提供合法 `target`，或兼容的 `/classes/Counter/<target>` 形式 `path`。空数组返回 `[]`，不获取写锁。所有项目先校验再写入；任一项目非法或递增溢出，整批失败，不保存部分计数。
 - **响应**: `data` 为按请求顺序返回的 `{ target, time }` 数组，`time` 是该次递增后的计数。同一 target 重复出现时依次递增，调用端可以直接使用响应更新显示。
 
+### 4. 动态 SVG 访问量徽章
+
+- **URL**: `GET /api/badge`
+- **Query 参数**:
+  - `target`（默认 `site-pv`）：计数器 Target Key
+  - `label`（默认 `Visits`，≤ 40 字符）：左侧标签文案
+  - `color`（默认 `blue`）：预设色名（`blue` / `emerald` / `indigo` / `purple` / `amber` / `rose` / `slate`）或 3/6 位 HEX（如 `3b82f6`）
+  - `style`（默认 `flat`）：`flat`、`flat-square` 或 `pill`
+  - `compact`（默认 `0`）：设为 `1` 时启用紧凑数字格式（如 `12.3k`）
+  - `format`（默认 `svg`）：`svg` 返回 `image/svg+xml`，`json` 返回 Shields.io Endpoint JSON（`{ schemaVersion: 1, label, message, color }`）
+- **缓存与安全**：输出 `Cache-Control: public, max-age=60, s-maxage=60` 与 `X-Content-Type-Options: nosniff`，所有文案与颜色均做严格校验与 XML 转义。
+
 ## 管理接口 (需要认证)
 
 需要在 Header 中携带 `Authorization: Bearer <YOUR_TOKEN>`。
@@ -189,7 +201,21 @@
 
 **导入校验**：`data.counters` 必须为对象（允许 `{}` 清空）；Key 与计数值遵循上述共同规则，记录形式使用 `time`，可选时间戳 `created_at` / `updated_at` 为非负安全整数。可选 `data.daily` 缺省时置为空对象（兼容旧版无 `daily` 备份），提供时校验 `YYYY-MM-DD` 有效日期及非负安全整数并保留最近 30 天。可选 `allowedDomains` 与白名单配置接口使用相同校验及规范化。Blob 在文档锁内替换计数和日桶，PostgreSQL 在一个数据库事务内替换两张表，均先校验再写入。域名白名单随后单独更新；若该步失败，应分别回读计数和配置。后台 JSON 备份与 CSV 均不包含 Passkey、OIDC 和会话数据。
 
-### 7. 配置域名白名单
+### 7. 配置域名白名单与忽略路径
+
+- **读取**：`POST /api/counter`，Body `{ "action": "get_config" }`，返回 `{ allowedDomains, ignoredTargets }`。
+- **保存**：`POST /api/counter`，Body `{ "action": "set_config", "allowedDomains": [...], "ignoredTargets": [...] }`（两字段均可单独提交）。
+- **忽略路径规则**：最多 100 项，支持精确匹配（`/404`）、前缀通配（`/wp-admin/*`）与后缀通配（`*.php`），不可忽略 `site-pv` / `site-uv`。命中忽略规则的 `inc` / `batch_inc` 项不会写入数据库，直接返回 `{ target, time: 0, ignored: true }`。
+
+### 8. 接口与策略自检（诊断）
+
+- **URL**：`POST /api/counter`（需管理员 Bearer 鉴权）
+- **Body**：`{ "action": "diagnose", "testOrigin": "https://mintimate.cn", "testTarget": "/wp-login.php" }`（`testOrigin` 与 `testTarget` 均可选）
+- **响应**：返回 `originCheck`（`allowed` / `matchedRule` / `reason`）、`targetCheck`（`ignored` / `matchedRule`）、服务端当前生效的 `passkey`（`rpId` / `origin` / `rpName`）、规则数量与 `lastChallengeCleanup`。
+
+### 9. 回收过期 Challenge 与清理状态查询
+
+- 在 `POST /api/maintenance/challenges` 携带管理员 Bearer Token 且传入 `{ "action": "status" }`，可只读查询 `{ lastCleanup, scheduledEnabled }` 而不触发清理。
 
 - **URL**: `POST /api/counter`
 - **Body**:

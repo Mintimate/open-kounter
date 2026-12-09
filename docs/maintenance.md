@@ -8,7 +8,7 @@
 
 ### 后台手动清理
 
-管理员可在后台「系统设置与维护 → 临时凭证清理」卡片中一键触发分批清理，或携带管理员 Bearer Token 调用 `POST /api/maintenance/challenges`（参数与返回字段见 [API：回收过期 Challenge](api.md#回收过期-challenge)）。PostgreSQL 存储层对关系表分批加行锁，每批最多处理 100 条。清理仅删除已过期满 60 秒的未消费原始 Challenge，不会删除一次性消费回执、Passkey 凭证或用户数据。
+管理员可在后台「系统设置与维护 → 临时凭证清理」卡片中查看上次自动/手动清理时间与回收条数，或一键触发分批清理；也可携带管理员 Bearer Token 调用 `POST /api/maintenance/challenges`（传入 `{ "action": "status" }` 只读查询状态，传 `{}` 触发清理，详见 [API：回收过期 Challenge](api.md#回收过期-challenge)）。PostgreSQL 存储层对关系表分批加行锁，每批最多处理 100 条，并将本次执行结果与来源（`scheduled` / `manual`）持久化至 `open_kounter_system_config`。清理仅删除已过期满 60 秒的未消费原始 Challenge，不会删除一次性消费回执、Passkey 凭证或用户数据。
 
 ### Makers 原生定时任务
 
