@@ -16,36 +16,43 @@ CNB 的 `main` 推送会触发 GitHub 镜像同步与生产部署。镜像只同
 |---|---|
 | [.cnb.yml](../.cnb.yml) / [.cnb/web_trigger.yml](../.cnb/web_trigger.yml) | CNB 推送同步、自动部署和手动部署按钮 |
 | [client/adapter.js](../client/adapter.js) | 兼容 LeanCloud 的访客计数适配器 |
-| [cloud-functions/api/](../cloud-functions/api/) | 认证、计数、Passkey、OIDC、初始化与迁移 API |
-| [cloud-functions/api/_blobStore.js](../cloud-functions/api/_blobStore.js) | Store 工厂、Key 命名、读写与锁 |
-| [edge-functions/legacy-api/](../edge-functions/legacy-api/) | 只读旧 KV 数据的迁移出口 |
+| [cloud-functions/api/](../cloud-functions/api/) | 认证、计数、Passkey、初始化与定时清理 API |
+| [cloud-functions/api/_postgresRpc.js](../cloud-functions/api/_postgresRpc.js) | PostgreSQL Data API HTTPS RPC 客户端 |
+| [cloud-functions/api/_counterStore.js](../cloud-functions/api/_counterStore.js) / [cloud-functions/api/_authStore.js](../cloud-functions/api/_authStore.js) | 计数与认证存储适配层 |
+| [db/migrations/](../db/migrations/) | PostgreSQL 的表、约束、RLS、权限和事务函数（`001`~`006` 基线），按文件名顺序部署 |
 | [src/App.vue](../src/App.vue) / [src/views/](../src/views/) | 登录态、主题状态和页面入口 |
 | [src/components/](../src/components/) | 登录、仪表盘业务卡片及公共组件 |
-| [src/utils/](../src/utils/) | 请求取消、超时、乱序保护和 Passkey 流程 |
+| [src/utils/](../src/utils/) | 请求取消、超时、乱序保护、Base64URL 与 Passkey 流程 |
 | [src/style.css](../src/style.css) / [tailwind.config.js](../tailwind.config.js) | 公共样式与设计 Token |
 | [tests/](../tests/) | 认证、存储、前端请求及部署脚本回归 |
-| [scripts/build-makers-manifest.mjs](../scripts/build-makers-manifest.mjs) | 生成私有函数路由与定时任务配置 |
+| [scripts/build-makers-manifest.mjs](../scripts/build-makers-manifest.mjs) | 生成私有函数路由、定时任务配置并打包待执行 PostgreSQL 迁移 |
 | [scripts/deploy-makers.mjs](../scripts/deploy-makers.mjs) | CNB 部署参数校验、Token 脱敏与 CLI 调用 |
 | [edgeone.json](../edgeone.json) / [vite.config.js](../vite.config.js) / [package.json](../package.json) | 平台、前端构建配置与项目依赖 |
 | [other/](../other/) | README 界面截图 |
 
-## 本地验证与并发边界
+## 本地验证
 
 ```bash
 npm ci
 npm test
 npm run build
+npm run build:makers
 ```
 
-回归测试使用内存 Blob、本地生成的签名密钥和浏览器请求模拟，覆盖 Passkey、OIDC 完整绑定/登录、重复消费、计数及白名单校验、按日趋势桶与目录分布、状态筛选与批量删除、CSV 导出防注入、导入失败、锁竞争、适配器请求合并与 UV 标记、登录故障处理及请求乱序，不连接线上存储。服务端认证库在 Node.js 20 上验证；构建继续使用 `edgeone.json` 配置的 Node.js 22。
+回归测试使用内存 PostgreSQL RPC 模拟、本地生成的签名密钥和浏览器请求模拟，覆盖多设备 Passkey 注册/验证/重命名/解绑、管理员 Token 轮换、单次消费临时凭证、计数及白名单校验、按日趋势桶与目录分布、状态筛选与批量删除、CSV 导出防注入、JSON 备份导入、适配器请求合并与 UV 标记、登录故障处理及请求乱序，不连接线上存储。
 
-Challenge 回归还覆盖并行流程、独立取消、签名计数器不回退、前端迟到 ID 清理、回收分页断点、失败重试、鉴权及迁移互斥。
+原生调度回归验证专用凭证的用途隔离、无效请求无写入、私有 manifest 的路由与权限、密钥轮换以及静态产物不含凭证。`npm run build:makers` 核对 `db/migrations/` 文件名与 SHA-256，从绑定库读取已执行前缀并仅将待执行 SQL（附带版本登记语句）写入 `.edgeone/postgres/`；全部已执行时写入 `current.txt` 占位；离线构建缺少数据库绑定时会生成完整的首次安装产物（适用于空库）。
 
-原生调度回归验证专用凭证的用途隔离、无效请求无写入、私有 manifest 的路由与权限、密钥轮换以及静态产物不含凭证。Makers 完整构建需运行 `npm run build:makers`；密钥缺失时仅验证停用路径，启用路径应在隔离环境使用临时测试密钥验证，不连接线上 Blob。
+## PostgreSQL 集成测试
 
-计数器仍使用 `system/counters.json` 的原有格式。Blob 强一致读取不等于原子递增；锁等待超时会报错，不再自动抢占过期锁。函数异常终止后可能需要维护恢复。完整取舍、恢复步骤及后续方案见 [Blob 并发与恢复设计](blob-concurrency.md)。
+实际执行 SQL 可使用 [PostgreSQL 集成测试](../tests/integration/postgres.test.js)。准备本机 PostgreSQL 17，创建 `anon`、`authenticated`、`service_role` 三个测试角色，让测试用户能创建临时数据库。单独安装 `pg` 测试驱动，不变更应用依赖。按本机配置设置 `PGUSER` 和 `PGPORT` 后运行：
 
-仪表盘以一次列表请求加载列表与概览，概览 Top 8 使用有界选择，避免全量排序。列表请求使用取消、序号校验和 15 秒超时，旧响应不会覆盖新结果。
+```bash
+pg_test_deps=$(mktemp -d)
+npm install --prefix "$pg_test_deps" pg
+PGHOST=127.0.0.1 OPEN_KOUNTER_TEST_PG=1 NODE_PATH="$pg_test_deps/node_modules" \
+  node --test tests/integration/postgres.test.js
+```
 
 ## 文档维护
 

@@ -1,20 +1,6 @@
+import { createCounterStore } from './_counterStore.js'
 import {
-  deleteCounterRecord,
-  deleteCounterRecordsBatch,
-  formatStatsDayKey,
-  getCounterRecord,
-  listRecentDayKeys,
-  loadCountersDocument,
-  loadSystemState,
-  normalizeCounterRecord,
-  recordDailyCounterIncrement,
-  replaceAllCounterRecords,
-  updateCountersDocument,
-  updateCounterRecord,
-  updateSystemState
-} from './_blobStore.js'
-import {
-  createStore,
+  createAuthStore,
   jsonResponse,
   optionsResponse,
   requireAuth,
@@ -22,12 +8,18 @@ import {
   successResponse
 } from './_api.js'
 import {
+  evaluateCounterOrigin,
+  formatStatsDayKey,
   isCounterOriginAllowed,
+  isTargetIgnored,
+  listRecentDayKeys,
+  matchIgnoredTarget,
   normalizeAllowedDomains,
+  normalizeIgnoredTargets,
   validateCounterTarget,
   validateCounterValue
 } from './_counterValidation.js'
-import { importLegacyBundle, migrateFromLegacy } from './_legacyMigration.js'
+import { getPasskeyConfig } from './_passkey.js'
 
 const STALE_COUNTER_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -49,15 +41,15 @@ export async function onRequest(context) {
     return optionsResponse(request)
   }
 
-  const store = createStore(context)
-
   try {
+    const authStore = createAuthStore(context)
+    const getCounters = () => createCounterStore(env)
     const url = new URL(request.url)
 
     if (request.method === 'GET') {
       const target = validateCounterTarget(url.searchParams.get('target'))
 
-      const data = await getCounterRecord(store, target)
+      const data = await getCounters().get(target)
       return successResponse(request, {
         time: data ? data.time : 0,
         target,
@@ -71,33 +63,30 @@ export async function onRequest(context) {
     }
 
     const body = await request.json()
-    const { action, target, requests, value, legacyToken, legacyBundle } = body
+    const { action, target, requests, value } = body
 
     if (action === 'inc') {
       validateCounterTarget(target)
 
-      if (!await checkOriginAllowed(request, store)) {
+      const state = await authStore.getState()
+      const origin = request.headers.get('origin')
+      if (origin && !isCounterOriginAllowed(origin, state.allowedDomains)) {
         throw new Error('Origin not allowed')
       }
+      if (isTargetIgnored(target, state.ignoredTargets)) {
+        return successResponse(request, { time: 0, target, ignored: true })
+      }
 
-      const next = await incrementCounter(store, target)
+      const [next] = await getCounters().increment([target])
       return successResponse(request, { time: next.time, target })
     }
 
     if (action === 'set') {
-      await requireAuth(request, store, env)
+      await requireAuth(request, authStore, env)
       validateCounterTarget(target)
       const parsedValue = validateCounterValue(value)
 
-      const next = await updateCounterRecord(store, target, (current) => {
-        const now = Date.now()
-        return {
-          target,
-          time: parsedValue,
-          created_at: current?.created_at || now,
-          updated_at: now
-        }
-      })
+      const next = await getCounters().set(target, parsedValue)
 
       return successResponse(request, {
         time: next.time,
@@ -107,16 +96,16 @@ export async function onRequest(context) {
     }
 
     if (action === 'delete') {
-      await requireAuth(request, store, env)
+      await requireAuth(request, authStore, env)
       validateCounterTarget(target)
 
-      await deleteCounterRecord(store, target)
+      await getCounters().delete([target])
       return successResponse(request, { deleted: true, target })
     }
 
     if (action === 'batch_delete') {
-      await requireAuth(request, store, env)
-      const result = await deleteCounterRecordsBatch(store, body.targets)
+      await requireAuth(request, authStore, env)
+      const result = await getCounters().delete(body.targets)
       return successResponse(request, {
         deleted: true,
         deletedCount: result.deletedCount,
@@ -125,14 +114,14 @@ export async function onRequest(context) {
     }
 
     if (action === 'summary') {
-      await requireAuth(request, store, env)
-      const document = await loadCountersDocument(store)
+      await requireAuth(request, authStore, env)
+      const document = await getCounters().snapshot()
       const counters = Object.values(document.items)
       return successResponse(request, createCounterSummary(counters, document.daily))
     }
 
     if (action === 'list') {
-      await requireAuth(request, store, env)
+      await requireAuth(request, authStore, env)
       const now = Date.now()
       const page = Math.max(1, Number.parseInt(body.page, 10) || 1)
       const pageSize = Math.min(100, Math.max(1, Number.parseInt(body.pageSize, 10) || 20))
@@ -141,7 +130,7 @@ export async function onRequest(context) {
       const prefix = typeof body.prefix === 'string' ? body.prefix.trim() : ''
       const sortBy = SORT_FIELDS.has(body.sortBy) ? body.sortBy : 'updated_at'
       const sortOrder = body.sortOrder === 'asc' ? 'asc' : 'desc'
-      const document = await loadCountersDocument(store)
+      const document = await getCounters().snapshot()
       const counters = Object.values(document.items)
       const filteredCounters = counters
         .filter((item) => matchesCounterFilter(item, filter, now))
@@ -169,84 +158,122 @@ export async function onRequest(context) {
     }
 
     if (action === 'get_config') {
-      const { state } = await requireAuth(request, store, env)
+      const { state } = await requireAuth(request, authStore, env)
       return successResponse(request, {
-        allowedDomains: state.allowedDomains
+        allowedDomains: state.allowedDomains,
+        ignoredTargets: state.ignoredTargets || []
       })
     }
 
     if (action === 'set_config') {
-      await requireAuth(request, store, env)
-      const allowedDomains = normalizeAllowedDomains(body.allowedDomains)
-
-      const state = await updateSystemState(store, (current) => ({
-        ...current,
-        allowedDomains,
-        updatedAt: Date.now()
-      }))
+      const { state } = await requireAuth(request, authStore, env)
+      let allowedDomains = state.allowedDomains
+      let ignoredTargets = state.ignoredTargets || []
+      if (body.allowedDomains !== undefined) {
+        allowedDomains = await authStore.setAllowedDomains(normalizeAllowedDomains(body.allowedDomains))
+      }
+      if (body.ignoredTargets !== undefined) {
+        ignoredTargets = await authStore.setIgnoredTargets(normalizeIgnoredTargets(body.ignoredTargets))
+      }
 
       return successResponse(request, {
-        allowedDomains: state.allowedDomains
+        allowedDomains,
+        ignoredTargets
+      })
+    }
+
+    if (action === 'diagnose') {
+      const { state } = await requireAuth(request, authStore, env)
+      const passkeyConfig = getPasskeyConfig(request, env)
+      const testOrigin = typeof body.testOrigin === 'string' ? body.testOrigin.trim() : ''
+      const testTarget = typeof body.testTarget === 'string' ? body.testTarget.trim() : ''
+      const originCheck = testOrigin ? evaluateCounterOrigin(testOrigin, state.allowedDomains) : null
+      const matchedIgnoreRule = testTarget ? matchIgnoredTarget(testTarget, state.ignoredTargets) : null
+      const targetCheck = testTarget
+        ? { ignored: matchedIgnoreRule !== null, matchedRule: matchedIgnoreRule }
+        : null
+
+      return successResponse(request, {
+        originCheck,
+        targetCheck,
+        passkey: {
+          rpId: passkeyConfig.rpID,
+          origin: passkeyConfig.origin,
+          rpName: passkeyConfig.rpName
+        },
+        allowedDomainCount: state.allowedDomains.length,
+        ignoredTargetCount: (state.ignoredTargets || []).length,
+        scheduledCleanupEnabled: typeof env.OPEN_KOUNTER_CLEANUP_SECRET === 'string' && env.OPEN_KOUNTER_CLEANUP_SECRET.length >= 32,
+        lastChallengeCleanup: state.lastChallengeCleanup ?? null
       })
     }
 
     if (action === 'export_all') {
-      const { state } = await requireAuth(request, store, env)
-      const document = await loadCountersDocument(store)
+      const { state } = await requireAuth(request, authStore, env)
+      const document = await getCounters().snapshot()
       const counters = Object.values(document.items)
 
       return successResponse(request, {
         counters: Object.fromEntries(counters.map((item) => [item.target, item])),
         daily: document.daily,
         allowedDomains: state.allowedDomains,
+        ignoredTargets: state.ignoredTargets || [],
         timestamp: Date.now(),
-        version: '2.0'
+        version: '3.0'
       })
     }
 
     if (action === 'import_all') {
-      await requireAuth(request, store, env)
+      await requireAuth(request, authStore, env)
       if (!body.data || !body.data.counters) {
         throw new Error('Invalid import data')
       }
 
       const allowedDomains = body.data.allowedDomains === undefined
         ? undefined : normalizeAllowedDomains(body.data.allowedDomains)
-      const imported = await replaceAllCounterRecords(store, body.data.counters, body.data.daily)
+      const ignoredTargets = body.data.ignoredTargets === undefined
+        ? undefined : normalizeIgnoredTargets(body.data.ignoredTargets)
+      const imported = await getCounters().replace(body.data.counters, body.data.daily)
       if (allowedDomains !== undefined) {
-        await updateSystemState(store, (current) => ({
-          ...current,
-          allowedDomains,
-          updatedAt: Date.now()
-        }))
+        await authStore.setAllowedDomains(allowedDomains)
+      }
+      if (ignoredTargets !== undefined) {
+        await authStore.setIgnoredTargets(ignoredTargets)
       }
 
       return successResponse(request, { imported })
     }
 
-    if (action === 'migrate_legacy') {
-      const auth = await requireAuth(request, store, env)
-      const migration = legacyBundle
-        ? await importLegacyBundle(store, env, legacyBundle)
-        : await migrateFromLegacy(request, env, store, legacyToken || body.token || auth.token)
-      return successResponse(request, migration)
-    }
-
     if (action === 'batch_inc') {
       const targets = validateBatchTargets(requests)
 
-      if (!await checkOriginAllowed(request, store)) {
+      const state = await authStore.getState()
+      const origin = request.headers.get('origin')
+      if (origin && !isCounterOriginAllowed(origin, state.allowedDomains)) {
         throw new Error('Origin not allowed')
       }
 
-      const results = await incrementCountersBatch(store, targets)
+      const activeIndices = []
+      const activeTargets = []
+      for (let i = 0; i < targets.length; i++) {
+        if (!isTargetIgnored(targets[i], state.ignoredTargets)) {
+          activeIndices.push(i)
+          activeTargets.push(targets[i])
+        }
+      }
+
+      const activeResults = activeTargets.length > 0 ? await getCounters().increment(activeTargets) : []
+      const results = targets.map((t) => ({ target: t, time: 0, ignored: true }))
+      activeIndices.forEach((origIdx, resIdx) => {
+        results[origIdx] = activeResults[resIdx]
+      })
 
       return successResponse(request, results)
     }
 
     if (target !== undefined) {
       validateCounterTarget(target)
-      const data = await getCounterRecord(store, target)
+      const data = await getCounters().get(target)
       return successResponse(request, {
         time: data ? data.time : 0,
         target
@@ -262,33 +289,6 @@ export async function onRequest(context) {
   }
 }
 
-async function incrementCounter(store, target) {
-  validateCounterTarget(target)
-  let updatedRecord = null
-  await updateCountersDocument(store, (current) => {
-    const now = Date.now()
-    const currentRecord = Object.hasOwn(current.items, target) ? current.items[target] : null
-    const nextRecord = normalizeCounterRecord(target, {
-      target,
-      time: validateCounterValue(validateCounterValue(currentRecord?.time ?? 0) + 1),
-      created_at: currentRecord?.created_at || now,
-      updated_at: now
-    })
-    const nextItems = { ...current.items }
-    Object.defineProperty(nextItems, target, {
-      value: nextRecord, enumerable: true, configurable: true, writable: true
-    })
-    updatedRecord = nextRecord
-    return {
-      ...current,
-      items: nextItems,
-      daily: recordDailyCounterIncrement(current.daily, [target], now),
-      updatedAt: now
-    }
-  })
-  return updatedRecord
-}
-
 function validateBatchTargets(requests) {
   if (!Array.isArray(requests) || requests.length > MAX_BATCH_SIZE) {
     throw new Error(`requests must be an array with at most ${MAX_BATCH_SIZE} items`)
@@ -299,50 +299,6 @@ function validateBatchTargets(requests) {
       : typeof item.path === 'string' ? item.path.match(/\/classes\/Counter\/(.+)$/)?.[1] : undefined
     return validateCounterTarget(target)
   })
-}
-
-async function incrementCountersBatch(store, targets) {
-  if (targets.length === 0) return []
-  const results = []
-  await updateCountersDocument(store, (current) => {
-    const now = Date.now()
-    const next = {
-      ...current,
-      items: {
-        ...current.items
-      },
-      updatedAt: now
-    }
-
-    for (const target of targets) {
-      const record = Object.hasOwn(next.items, target) ? next.items[target] : {
-        target,
-        time: 0,
-        created_at: now,
-        updated_at: now
-      }
-
-      const updated = {
-        target,
-        time: validateCounterValue(validateCounterValue(record.time) + 1),
-        created_at: record.created_at || now,
-        updated_at: now
-      }
-
-      Object.defineProperty(next.items, target, {
-        value: updated, enumerable: true, configurable: true, writable: true
-      })
-      results.push({
-        target,
-        time: updated.time
-      })
-    }
-
-    next.daily = recordDailyCounterIncrement(current.daily, targets, now)
-    return next
-  })
-
-  return results
 }
 
 function createCounterSummary(counters, daily = {}, now = Date.now()) {
@@ -498,16 +454,6 @@ function toCounterListItem(item) {
     created_at: item.created_at,
     updated_at: item.updated_at
   }
-}
-
-async function checkOriginAllowed(request, store) {
-  const origin = request.headers.get('origin')
-  if (!origin) {
-    return true
-  }
-
-  const state = await loadSystemState(store)
-  return isCounterOriginAllowed(origin, state.allowedDomains)
 }
 
 export default { onRequest }

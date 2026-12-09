@@ -4,10 +4,12 @@
 
 主 API 基础路径为 `/api`，旧版 KV 只读迁移出口为 `/legacy-api/migrate`。除 `OPTIONS` 预检返回 `204`、OIDC 浏览器跳转返回 `302` 外，其余接口统一返回 HTTP `200` 的 JSON，通过业务码区分结果：`code: 0` 表示成功、`1000` 表示失败、`1404` 表示目标不存在，调用方须检查业务 `code`。
 
+计数、配置、认证和旧 KV 导入使用 `OPEN_KOUNTER_STORAGE` 选定的后端。PostgreSQL 模式的数据库错误通过失败业务码返回。递增请求遇到不确定结果时须先核对数据。[存储配置](deployment.md#postgresql-存储)
+
 **参数与防覆盖约束**：
 - **Target Key**：读取、递增、设置、删除及导入统一要求非空且非纯空白字符串，长度 `≤ 2048`，合法键值原样保留。
 - **计数值**：必须为非负安全整数（`0` ～ `Number.MAX_SAFE_INTEGER`，或纯数字字符串）；负数、小数、混合文本及溢出值均直接拒绝且不落盘。
-- **首次写入保护**：首次创建计数或系统状态文档时若检测到存储层已存在同名对象，接口会返回 `code: 1000` 并拦截写入，防止瞬态读取未命中覆盖已有数据，详见 [首次写入与瞬态 404 防护](blob-concurrency.md#首次写入与瞬态-404-防护)。
+- **Blob 首次写入保护**：首次创建计数或系统状态文档时若检测到存储层已存在同名对象，接口会返回 `code: 1000` 并拦截写入，防止瞬态读取未命中覆盖已有数据，详见 [首次写入与瞬态 404 防护](blob-concurrency.md#首次写入与瞬态-404-防护)。
 
 ## 公开接口 (无需认证)
 
@@ -56,6 +58,18 @@
 - **说明**: 常用于同时更新站点总 PV 和单页 PV。受域名白名单限制。
 - **限制**: `requests` 最多 100 项，每项必须提供合法 `target`，或兼容的 `/classes/Counter/<target>` 形式 `path`。空数组返回 `[]`，不获取写锁。所有项目先校验再写入；任一项目非法或递增溢出，整批失败，不保存部分计数。
 - **响应**: `data` 为按请求顺序返回的 `{ target, time }` 数组，`time` 是该次递增后的计数。同一 target 重复出现时依次递增，调用端可以直接使用响应更新显示。
+
+### 4. 动态 SVG 访问量徽章
+
+- **URL**: `GET /api/badge`
+- **Query 参数**:
+  - `target`（默认 `site-pv`）：计数器 Target Key
+  - `label`（默认 `Visits`，≤ 40 字符）：左侧标签文案
+  - `color`（默认 `blue`）：预设色名（`blue` / `emerald` / `indigo` / `purple` / `amber` / `rose` / `slate`）或 3/6 位 HEX（如 `3b82f6`）
+  - `style`（默认 `flat`）：`flat`、`flat-square` 或 `pill`
+  - `compact`（默认 `0`）：设为 `1` 时启用紧凑数字格式（如 `12.3k`）
+  - `format`（默认 `svg`）：`svg` 返回 `image/svg+xml`，`json` 返回 Shields.io Endpoint JSON（`{ schemaVersion: 1, label, message, color }`）
+- **缓存与安全**：输出 `Cache-Control: public, max-age=60, s-maxage=60` 与 `X-Content-Type-Options: nosniff`，所有文案与颜色均做严格校验与 XML 转义。
 
 ## 管理接口 (需要认证)
 
@@ -185,9 +199,23 @@
   }
   ```
 
-**导入校验**：`data.counters` 必须为对象（允许 `{}` 清空）；Key 与计数值遵循上述共同规则，记录形式使用 `time`，可选时间戳 `created_at` / `updated_at` 为非负安全整数。可选 `data.daily` 缺省时置为空对象（兼容旧版无 `daily` 备份），提供时校验 `YYYY-MM-DD` 有效日期及非负安全整数并保留最近 30 天。可选 `allowedDomains` 与白名单配置接口使用相同校验及规范化。先完整校验，再在锁内覆盖，写入失败不会因为预先删除而丢失旧计数。计数与域名配置属于两个文档，不提供跨文档事务。
+**导入校验**：`data.counters` 必须为对象（允许 `{}` 清空）；Key 与计数值遵循上述共同规则，记录形式使用 `time`，可选时间戳 `created_at` / `updated_at` 为非负安全整数。可选 `data.daily` 缺省时置为空对象（兼容旧版无 `daily` 备份），提供时校验 `YYYY-MM-DD` 有效日期及非负安全整数并保留最近 30 天。可选 `allowedDomains` 与白名单配置接口使用相同校验及规范化。Blob 在文档锁内替换计数和日桶，PostgreSQL 在一个数据库事务内替换两张表，均先校验再写入。域名白名单随后单独更新；若该步失败，应分别回读计数和配置。后台 JSON 备份与 CSV 均不包含 Passkey、OIDC 和会话数据。
 
-### 7. 配置域名白名单
+### 7. 配置域名白名单与忽略路径
+
+- **读取**：`POST /api/counter`，Body `{ "action": "get_config" }`，返回 `{ allowedDomains, ignoredTargets }`。
+- **保存**：`POST /api/counter`，Body `{ "action": "set_config", "allowedDomains": [...], "ignoredTargets": [...] }`（两字段均可单独提交）。
+- **忽略路径规则**：最多 100 项，支持精确匹配（`/404`）、前缀通配（`/wp-admin/*`）与后缀通配（`*.php`），不可忽略 `site-pv` / `site-uv`。命中忽略规则的 `inc` / `batch_inc` 项不会写入数据库，直接返回 `{ target, time: 0, ignored: true }`。
+
+### 8. 接口与策略自检（诊断）
+
+- **URL**：`POST /api/counter`（需管理员 Bearer 鉴权）
+- **Body**：`{ "action": "diagnose", "testOrigin": "https://mintimate.cn", "testTarget": "/wp-login.php" }`（`testOrigin` 与 `testTarget` 均可选）
+- **响应**：返回 `originCheck`（`allowed` / `matchedRule` / `reason`）、`targetCheck`（`ignored` / `matchedRule`）、服务端当前生效的 `passkey`（`rpId` / `origin` / `rpName`）、规则数量与 `lastChallengeCleanup`。
+
+### 9. 回收过期 Challenge 与清理状态查询
+
+- 在 `POST /api/maintenance/challenges` 携带管理员 Bearer Token 且传入 `{ "action": "status" }`，可只读查询 `{ lastCleanup, scheduledEnabled }` 而不触发清理。
 
 - **URL**: `POST /api/counter`
 - **Body**:
@@ -200,60 +228,27 @@
 
 白名单接受 HTTP(S) Origin（例如 `https://blog.example.com`）、子域通配项（例如 `*.example.com`）和 `*`。保存及导入时去掉首尾空白、规范化域名大小写与默认端口并去重；不接受带用户名/密码、非根路径、查询参数或 fragment 的配置。
 
-`*.example.com` 只匹配 `blog.example.com`、`a.blog.example.com` 等子域，不匹配 `example.com`、`evil-example.com` 或 `example.com.evil.test`；精确 Origin 同时匹配协议和端口。空数组或 `*` 允许所有来源，无 `Origin` 的请求保持兼容放行。白名单用于限制浏览器计数来源，不能替代防刷措施或管理接口的 Bearer 鉴权。
+`*.example.com` 只匹配 `blog.example.com`、`a.blog.example.com` 等子域，不匹配 `example.com`、`evil-example.com` 或 `example.com.evil.test`；裸域名（如 `example.com`）精确匹配该主机名（不限协议，不匹配子域或近似域名）；精确 Origin（如 `https://example.com:8443`）同时匹配协议和端口。空数组或 `*` 允许所有来源，无 `Origin` 的请求保持兼容放行。白名单用于限制浏览器计数来源，不能替代防刷措施或管理接口的 Bearer 鉴权。
 
 读取历史白名单时，无效条目不参与匹配、不阻断其余合法条目，也不会被自动删除；保存配置或通过 `import_all` 导入时仍需修正全部无效条目。
 
-## OIDC 接口
-
-OIDC 相关接口用于单点登录绑定、登录回调和状态管理。
-
-### 1. 发起 OIDC 授权
-
-- **登录**：`GET /api/oidc/login?mode=login`，要求当前 Issuer 已绑定，成功后返回 302。
-- **绑定**：`POST /api/oidc/login`，携带 `Authorization: Bearer <YOUR_TOKEN>`，Body 为 `{ "mode": "bind" }`。返回 `{ "code": 0, "data": { "authorizationUrl": "..." } }`，前端再跳转。
-- **安全约定**：不再接受 URL 中的管理员 Token。后端保存 5 分钟的 `state` / `nonce` / PKCE verifier 和浏览器随机值的摘要，通过 HttpOnly、Secure、SameSite=Lax Cookie 将回调绑定到发起登录的浏览器。Provider 须支持 HTTPS、OIDC Discovery/JWKS、PKCE S256，以及 `client_secret_basic` 或 `client_secret_post`。
-- 同一浏览器同时发起多个 OIDC 流程时，仅最新流程的 Cookie 有效；旧流程需重新发起。
-
-### 2. OIDC 回调
-
-- **URL**: `GET /api/oidc/callback?code=xxx&state=yyy`
-- 验证浏览器 Cookie 和配置，唯一消费 state，再携带 PKCE verifier 换码。
-- 使用 `jose` 和 Provider JWKS 验证签名及 `iss` / `aud` / `exp` / `iat` / `nonce`；多 audience 时校验 `azp`。仅接受配置的非对称签名算法集合，不回退到未验证的 userinfo。
-- `bind` 模式重新确认管理员授权仍有效，并保存身份；`login` 模式匹配 `issuer + sub`。
-- 登录成功返回有效期 60 秒的一次性 Session；Session 只保存身份及 Token 摘要，不保存实际管理员 Token。
-
-### 3. 查询 / 解绑 OIDC 状态
-
-- **URL**: `POST /api/oidc/status`
-- **Body**:
-  ```json
-  { "action": "get_status" }
-  ```
-- **说明**: 查询 OIDC 是否已配置、是否已绑定；解绑需携带 `Authorization: Bearer <YOUR_TOKEN>` 并传入 `{ "action": "unbind" }`。
-
-### 4. 使用 OIDC Session 换取管理 Token
-
-- **URL**: `POST /api/auth`
-- **Body**:
-  ```json
-  {
-    "action": "oidc_verify",
-    "oidcSession": "<session-id>"
-  }
-  ```
-- **说明**: 前端在 OIDC 回调后自动调用；Session 通过条件创建消费回执保证只能成功交换一次，同时核对当前绑定身份、绑定时间和 Token 摘要。解绑、重新绑定或 Token 变更后，旧 Session 失效。
-
 ## Passkey 校验与兼容
+
+同一管理员可以绑定多台设备或硬件安全密钥（最多 20 把）。`POST /api/passkey` 接收 `{ "action": "...", "data": { ... } }`。登录页通过公开的 `get_status` 查询 `{ "username": "admin" }`，返回的 `data` 只包含 `enabled` 和 `count`。
+
+| 后台 action | `data` 字段 | 行为 |
+|---|---|---|
+| `listCredentials` | `username` | 使用管理员 Bearer Token 列出设备，包括凭证 ID、备注、绑定和最近使用时间。响应的 `meta` 提供 `rpId` 和 `userId` |
+| `renameCredential` | `username`、`credentialId`、`label` | 使用管理员 Bearer Token 修改选中凭证的备注。去除首尾空白后长度须为 1–64 |
+| `deleteCredential` | `username`、`credentialId` | 使用管理员 Bearer Token 解绑选中凭证。也可在不带鉴权头时传入该用户的一次性 `data.managementToken` |
 
 - **强校验与用户验证**：服务端基于 `@simplewebauthn/server` 校验 Challenge、可信 Origin、RP ID、用户存在/验证标志及签名计数器；注册与登录均强制 `userVerification: required`。
 - **用途隔离**：`generateAuthenticationOptions` 支持 `data.purpose`（默认 `authentication`，生成管理凭证前须传 `management`），两类 Challenge 严格隔离、不可混用，且管理凭证仅可一次性消费。
-- **公钥格式平滑升级**：新注册凭证保存为 Base64URL 编码的 COSE 公钥（`publicKeyFormat: "cose"`）；旧版存储的 `attestationObject` 会在首次成功验签后自动提取并升级格式，无法解析的异常旧凭证可通过管理员 Token 登录后重新绑定。
-- **升级切换说明**：版本切换期间未完成的旧版登录/绑定流程会被拒绝，重新发起即可；管理员 Token 仅在完整验签通过后下发。
+- **公钥格式平滑升级**：新注册凭证保存为 Base64URL 编码的 COSE 公钥（`publicKeyFormat: "cose"`）；旧版存储的 `attestationObject` 会在首次成功验签后自动提取并升级格式。
 
 ## Passkey Challenge 生命周期与清理
 
-- **多流程并行隔离**：每次注册、登录或管理验证均使用独立随机 ID 条件创建有效期 5 分钟的 Challenge，互不覆盖或续期；签名计数器更新与重新绑定替换旧凭证仍在用户锁内串行执行。
+- **多流程并行隔离**：每次注册、登录或管理验证都创建有效期 5 分钟且 ID 独立的 Challenge。注册 Challenge 仅保存管理员 Token 的摘要，用户记录不保存管理员 Token。PostgreSQL 事务与行锁保护凭证列表和签名计数器更新，同一管理员并行注册的多个设备可以共存。
 - **前端主动取消**：当用户取消弹窗、认证失败、卸载组件或离开页面（`pagehide`）时，前端会调用 `POST /api/passkey`（`{ "action": "cancelChallenge", "data": { "challengeId": "<本次 ID>" } }`，5 秒独立超时 + `keepalive`）尽力清理本次 Challenge。取消未过期 Challenge 仍保留防重放消费回执，不影响其他并行流程。
 
 ### 回收过期 Challenge
@@ -266,10 +261,10 @@ OIDC 相关接口用于单点登录绑定、登录回调和状态管理。
 
 | 字段 | 含义 |
 |---|---|
-| `scanned` | 本批实际读取检查的 Challenge 文档数 |
-| `deleted` | 本批成功删除的过期原文档数 |
-| `skipped` | 未满过期阈值、字段缺失或不在目标前缀内而跳过的条目数 |
-| `failed` | 读取、JSON 解析或删除失败的条目数（`code: 0` 时仍可能大于 `0`） |
+| `scanned` | 本批实际读取检查的 Challenge 记录数 |
+| `deleted` | 本批成功删除的过期记录数 |
+| `skipped` | 未满过期阈值（60 秒）而跳过的条目数 |
+| `failed` | 失败的条目数 |
 | `hasMore` | 是否仍有剩余条目待扫描；为 `true` 时可继续调用同一接口续扫 |
 
-**执行与安全边界**：单批最多扫描 100 条，仅删除 `passkey/challenges/` 下已过期至少 60 秒的原文档（保留 `auth/consumed/` 回执），单次协作预算约 10 秒，进度持久化于 `system/maintenance/passkey-challenges.json` 并在全扫完成后归零。该接口与旧版 KV 迁移共用不可抢占锁，锁忙时直接返回失败等待下次重试。详见 [Blob 并发与恢复设计](blob-concurrency.md) 与 [原生定时清理](maintenance.md#原生定时清理)。
+PostgreSQL 事务对 `open_kounter_ephemeral_tokens` 中已过期至少 60 秒的未消费 Challenge 分批加行锁回收（每批最多 100 条），保留已消费凭据的记录。详见 [Makers 原生定时任务](maintenance.md#makers-原生定时任务)。

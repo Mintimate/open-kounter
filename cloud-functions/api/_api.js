@@ -1,11 +1,4 @@
-import {
-  consumeTransientJson,
-  createOpenKounterStore,
-  deleteJson,
-  loadSystemState,
-  passkeyManagementTokenKey,
-  readJson
-} from './_blobStore.js'
+import { createAuthStore } from './_authStore.js'
 
 export const RES_CODE = {
   SUCCESS: 0,
@@ -13,8 +6,13 @@ export const RES_CODE = {
   NOT_FOUND: 1404
 }
 
-export function createStore(context) {
-  return createOpenKounterStore(context.env)
+export { createAuthStore }
+
+function resolveAuthAdapter(storeOrAuth, env) {
+  if (storeOrAuth && typeof storeOrAuth.getState === 'function') {
+    return storeOrAuth
+  }
+  return createAuthStore({ env })
 }
 
 export function getCorsHeaders(request) {
@@ -58,14 +56,14 @@ export function failResponse(request, message, code = RES_CODE.FAIL, status = 20
   }, status)
 }
 
-export async function requireAuth(request, store, env) {
+export async function requireAuth(request, storeOrAuth, env) {
   const authHeader = request.headers.get('Authorization')
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     throw new Error('Unauthorized')
   }
 
   const token = authHeader.slice(7)
-  const { state, isAdminToken } = await validateTokenValue(token, store, env)
+  const { state, isAdminToken } = await validateTokenValue(token, storeOrAuth, env)
 
   return {
     token,
@@ -74,47 +72,31 @@ export async function requireAuth(request, store, env) {
   }
 }
 
-export async function validateTokenValue(token, store, env) {
-  const state = await loadSystemState(store)
+export async function validateTokenValue(token, storeOrAuth, env) {
+  const adapter = resolveAuthAdapter(storeOrAuth, env)
+  const state = await adapter.getState()
 
-  if (env.ADMIN_TOKEN && token === env.ADMIN_TOKEN) {
+  if (token && token === (env.ADMIN_TOKEN || state.token)) {
     return {
       state,
-      isAdminToken: true
-    }
-  }
-
-  if (state.token && token === state.token) {
-    return {
-      state,
-      isAdminToken: false
+      isAdminToken: Boolean(env.ADMIN_TOKEN)
     }
   }
 
   throw new Error('Unauthorized')
 }
 
-export async function getEffectiveToken(store, env) {
-  const state = await loadSystemState(store)
+export async function getEffectiveToken(storeOrAuth, env) {
+  const adapter = resolveAuthAdapter(storeOrAuth, env)
+  const state = await adapter.getState()
   return env.ADMIN_TOKEN || state.token || null
 }
 
-export async function loadManagementToken(store, tokenId) {
-  const key = passkeyManagementTokenKey(tokenId)
-  const value = await readJson(store, key)
-  if (!value) {
-    return null
-  }
-
-  if (value.expiresAt && value.expiresAt <= Date.now()) {
-    await deleteJson(store, key)
-    return null
-  }
-
-  return value
+export async function loadManagementToken(authStore, tokenId) {
+  return authStore.peekEphemeral('passkey_management', tokenId)
 }
 
-export async function consumeManagementToken(store, tokenId) {
-  const value = await consumeTransientJson(store, passkeyManagementTokenKey(tokenId))
+export async function consumeManagementToken(authStore, tokenId) {
+  const value = await authStore.consumeEphemeral('passkey_management', tokenId)
   return value?.verificationVersion === 1 ? value : null
 }

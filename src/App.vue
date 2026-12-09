@@ -8,6 +8,7 @@ import ThemeSwitcher from './components/common/ThemeSwitcher.vue'
 
 import { applyThemeMode, getStoredThemeMode, saveThemeMode } from './theme.js'
 import { requestJson } from './utils/requestJson.js'
+import { postgresSetupHint } from './utils/postgresSetupHint.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -18,7 +19,6 @@ const isLoading = ref(true)
 const themeMode = ref(getStoredThemeMode())
 const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
 
-const oidcMessage = ref('')
 const authMessage = ref('')
 const lifecycleController = new AbortController()
 let tokenCheckController = null
@@ -81,7 +81,10 @@ const verifyStoredToken = async () => {
       localStorage.removeItem('open_kounter_token')
       authMessage.value = '已保存的 Token 已失效，请重新登录。'
     } else {
-      authMessage.value = '暂时无法验证已保存的 Token，凭证已保留，请重试。'
+      const hint = data.code === 1000 ? postgresSetupHint(data.message) : ''
+      authMessage.value = hint
+        ? `${hint} 已保留登录凭证。`
+        : '暂时无法验证已保存的 Token，凭证已保留，请重试。'
     }
   } catch (e) {
     if (!controller.signal.aborted && !lifecycleController.signal.aborted) {
@@ -99,52 +102,6 @@ onMounted(async () => {
   await router.isReady()
   if (lifecycleController.signal.aborted) return
 
-  // 处理 OIDC 回调参数
-  const urlParams = new URLSearchParams(window.location.search)
-  const oidcSession = urlParams.get('oidc_session')
-  const oidcBound = urlParams.get('oidc_bound')
-  const oidcError = urlParams.get('oidc_error')
-
-  // 清理 URL 参数
-  if (oidcSession || oidcBound || oidcError) {
-    window.history.replaceState({}, '', '/')
-  }
-
-  if (oidcError) {
-    oidcMessage.value = `OIDC 错误: ${oidcError}`
-    isLoading.value = false
-    return
-  }
-
-  if (oidcBound === 'true') {
-    oidcMessage.value = 'OIDC 身份绑定成功！'
-    // 绑定成功后，用户应该还是已登录状态（token 在 localStorage 中）
-  }
-
-  if (oidcSession) {
-    // 用 OIDC session 换取实际 token
-    try {
-      const data = await requestJson('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'oidc_verify', oidcSession }),
-        signal: lifecycleController.signal
-      })
-      if (lifecycleController.signal.aborted) return
-      if (data.code === 0 && typeof data.data?.token === 'string' && data.data.token) {
-        handleLogin(data.data.token)
-        isLoading.value = false
-        return
-      } else {
-        oidcMessage.value = data.message || 'OIDC 登录失败'
-      }
-    } catch (e) {
-      if (lifecycleController.signal.aborted) return
-      // The one-use session may already be consumed; restart the OIDC flow instead of replaying it.
-      oidcMessage.value = `OIDC 登录验证失败：${e.message}。请重新发起 OIDC 登录。`
-    }
-  }
-  
   if (token.value) {
     await verifyStoredToken()
   } else {
@@ -178,7 +135,7 @@ onBeforeUnmount(() => {
               <h1 class="text-lg font-bold text-white tracking-tight leading-none group-hover:text-transparent group-hover:bg-clip-text group-hover:bg-gradient-to-r group-hover:from-primary group-hover:to-purple-500 transition-all duration-300">
                 Open Kounter
               </h1>
-              <span class="hidden text-[10px] text-gray-500 font-medium uppercase tracking-wider leading-none mt-1 md:block">强一致 Blob 计数，简单可视化</span>
+              <span class="hidden text-[10px] text-gray-500 font-medium uppercase tracking-wider leading-none mt-1 md:block">访客计数与访问趋势</span>
             </div>
           </div>
           <div class="flex items-center gap-2">
@@ -190,31 +147,17 @@ onBeforeUnmount(() => {
             >
               <span class="hidden sm:inline">退出登录</span>
               <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 group-hover:translate-x-0.5 transition-transform duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013 3v1" />
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
               </svg>
             </button>
           </div>
         </div>
       </header>
-      
+
       <main class="w-full flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div v-if="authMessage && !isLoggedIn" role="status" class="mb-6 max-w-md mx-auto space-y-3 rounded-xl border border-amber-500/20 bg-amber-500/10 p-4 text-sm text-amber-400">
           <p>{{ authMessage }}</p>
           <button v-if="token" class="button-secondary button-compact" @click="verifyStoredToken">重试验证已保存的 Token</button>
-        </div>
-        <!-- OIDC 消息提示 -->
-        <div 
-          v-if="oidcMessage && !isLoggedIn" 
-          class="mb-6 max-w-md mx-auto p-4 rounded-xl text-sm text-center flex items-center justify-center gap-2"
-          :class="oidcMessage.includes('成功') ? 'bg-green-500/10 text-green-400 border border-green-500/20' : 'bg-red-500/10 text-red-400 border border-red-500/20'"
-        >
-          <svg v-if="oidcMessage.includes('成功')" xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          <svg v-else xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          {{ oidcMessage }}
         </div>
 
         <router-view v-slot="{ Component }">
@@ -227,7 +170,12 @@ onBeforeUnmount(() => {
             leave-to-class="opacity-0 translate-y-2"
             mode="out-in"
           >
-            <component :is="Component" :token="token" :isLoggedIn="isLoggedIn" @login="handleLogin" />
+            <component
+              :is="Component"
+              :token="token"
+              :isLoggedIn="isLoggedIn"
+              @login="handleLogin"
+            />
           </transition>
         </router-view>
       </main>
@@ -281,7 +229,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
-/* Global overrides if needed */
 .animate-gradient-xy {
   background-size: 200% 200%;
   animation: gradient-xy 3s ease infinite;

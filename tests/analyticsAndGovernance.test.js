@@ -3,43 +3,112 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, mock, test } from 'node:test'
 
-import { PreconditionFailedError, Store } from '@edgeone/pages-blob'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { ref } from 'vue'
 
-import * as blob from '../cloud-functions/api/_blobStore.js'
+import { formatStatsDayKey, validateDailyImport } from '../cloud-functions/api/_counterValidation.js'
 import { onRequest as counter } from '../cloud-functions/api/counter.js'
 import { requestJson } from '../src/utils/requestJson.js'
 
 const origin = 'https://review.example'
-const originalCredential = process.env.PAGES_BLOB_DEPLOY_CREDENTIAL
-let records, reads, writes, env
+const encodeKey = target => Buffer.from(target, 'utf16le').toString('hex')
+const decodeKey = key => Buffer.from(key, 'hex').toString('utf16le')
+
+let items, daily, allowedDomains, snapshotCalls, writeCalls, env
+
+function seedCounters(map, initialDaily = {}) {
+  items = new Map()
+  for (const [target, rec] of Object.entries(map)) {
+    items.set(encodeKey(target), { key: encodeKey(target), time: rec.time, created_at: rec.created_at, updated_at: rec.updated_at })
+  }
+  daily = structuredClone(initialDaily)
+}
+
+function recordDaily(keys, now) {
+  const day = formatStatsDayKey(now)
+  const bucket = daily[day] || { sitePv: 0, siteUv: 0, pageViews: 0 }
+  for (const key of keys) {
+    const target = decodeKey(key)
+    if (target === 'site-pv') bucket.sitePv += 1
+    else if (target === 'site-uv') bucket.siteUv += 1
+    else bucket.pageViews += 1
+  }
+  daily[day] = bucket
+}
 
 beforeEach(() => {
-  process.env.PAGES_BLOB_DEPLOY_CREDENTIAL = randomUUID()
-  records = new Map()
-  reads = []
-  writes = []
-  env = { ADMIN_TOKEN: randomUUID() }
+  items = new Map()
+  daily = {}
+  allowedDomains = []
+  snapshotCalls = 0
+  writeCalls = 0
+  env = {
+    ADMIN_TOKEN: randomUUID(),
+    MY_PG_URL: 'https://db.example',
+    MY_PG_SECRET_KEY: randomUUID()
+  }
 
-  mock.method(Store.prototype, 'get', async function (key) {
-    reads.push(key)
-    return structuredClone(records.get(key) ?? null)
-  })
-  mock.method(Store.prototype, 'setJSON', async function (key, value, options) {
-    if (options?.onlyIfNew && records.has(key)) throw new PreconditionFailedError()
-    writes.push(key)
-    records.set(key, structuredClone(value))
-  })
-  mock.method(Store.prototype, 'delete', async function (key) {
-    records.delete(key)
+  mock.method(globalThis, 'fetch', async (url, options) => {
+    const { op, payload } = JSON.parse(options.body)
+    if (url.endsWith('/open_kounter_auth_v1')) {
+      if (op === 'get_state') {
+        return Response.json({ token: env.ADMIN_TOKEN, allowedDomains, ignoredTargets: [], lastChallengeCleanup: null, initializedAt: 1, updatedAt: 1, version: '3.0', passkeyCount: 0 })
+      }
+      if (op === 'set_allowed_domains') {
+        allowedDomains = payload.allowedDomains
+        return Response.json(allowedDomains)
+      }
+      if (op === 'set_ignored_targets') {
+        return Response.json(payload.ignoredTargets)
+      }
+      throw new Error(`Unexpected auth op: ${op}`)
+    }
+    if (url.endsWith('/open_kounter_counters_v1')) {
+      if (op === 'get') return Response.json(items.get(payload.key) ?? null)
+      if (op === 'inc') {
+        writeCalls++
+        const results = []
+        for (const key of payload.keys) {
+          const prev = items.get(key)
+          const next = { key, time: (prev?.time ?? 0) + 1, created_at: prev?.created_at || payload.now, updated_at: payload.now }
+          items.set(key, next)
+          results.push(next.time)
+        }
+        recordDaily(payload.keys, payload.now)
+        return Response.json(results)
+      }
+      if (op === 'set') {
+        writeCalls++
+        const prev = items.get(payload.key)
+        const next = { key: payload.key, time: payload.value, created_at: prev?.created_at || payload.now, updated_at: payload.now }
+        items.set(payload.key, next)
+        return Response.json(next)
+      }
+      if (op === 'delete') {
+        writeCalls++
+        let deleted = 0
+        for (const key of payload.keys) {
+          if (items.delete(key)) deleted++
+        }
+        return Response.json(deleted)
+      }
+      if (op === 'snapshot') {
+        snapshotCalls++
+        return Response.json({ records: [...items.values()], daily: structuredClone(daily) })
+      }
+      if (op === 'replace') {
+        writeCalls++
+        items = new Map(payload.records.map(r => [r.key, r]))
+        daily = structuredClone(payload.daily)
+        return Response.json(payload.records.length)
+      }
+    }
+    throw new Error(`Unexpected fetch: ${url} ${op}`)
   })
 })
 
 afterEach(() => {
   mock.restoreAll()
-  if (originalCredential === undefined) delete process.env.PAGES_BLOB_DEPLOY_CREDENTIAL
-  else process.env.PAGES_BLOB_DEPLOY_CREDENTIAL = originalCredential
 })
 
 const adminHeaders = () => ({ Authorization: `Bearer ${env.ADMIN_TOKEN}` })
@@ -105,7 +174,7 @@ test('inc and batch_inc record bounded daily buckets and summary aggregates tren
       return [day, { sitePv: idx + 1, siteUv: 1, pageViews: 2 }]
     })
   )
-  const normalized = blob.normalizeDailyStats(overfullDaily)
+  const normalized = validateDailyImport(overfullDaily)
   assert.equal(Object.keys(normalized).length, 30)
   assert.equal(Object.keys(normalized)[0], '2026-01-06')
 })
@@ -113,23 +182,20 @@ test('inc and batch_inc record bounded daily buckets and summary aggregates tren
 test('list supports status filters and directory prefix filtering in one read', async () => {
   const now = Date.now()
   const staleTime = now - 35 * 24 * 60 * 60 * 1000
-  records.set(blob.COUNTERS_DOC_KEY, {
-    items: {
-      'site-pv': { target: 'site-pv', time: 100, created_at: staleTime, updated_at: now },
-      'site-uv': { target: 'site-uv', time: 50, created_at: staleTime, updated_at: now },
-      '/': { target: '/', time: 30, created_at: staleTime, updated_at: now },
-      '/posts/fresh/': { target: '/posts/fresh/', time: 10, created_at: now, updated_at: now },
-      '/posts/old/': { target: '/posts/old/', time: 5, created_at: staleTime, updated_at: staleTime },
-      'zero-custom': { target: 'zero-custom', time: 0, created_at: staleTime, updated_at: staleTime }
-    },
-    version: '2.1'
+  seedCounters({
+    'site-pv': { time: 100, created_at: staleTime, updated_at: now },
+    'site-uv': { time: 50, created_at: staleTime, updated_at: now },
+    '/': { time: 30, created_at: staleTime, updated_at: now },
+    '/posts/fresh/': { time: 10, created_at: now, updated_at: now },
+    '/posts/old/': { time: 5, created_at: staleTime, updated_at: staleTime },
+    'zero-custom': { time: 0, created_at: staleTime, updated_at: staleTime }
   })
 
-  reads.length = 0
+  snapshotCalls = 0
   const pagesRes = await call({ action: 'list', filter: 'pages', includeSummary: true }, adminHeaders())
   assert.equal(pagesRes.code, 0)
   assert.equal(pagesRes.data.total, 4)
-  assert.equal(reads.filter((k) => k === blob.COUNTERS_DOC_KEY).length, 1)
+  assert.equal(snapshotCalls, 1)
 
   assert.equal((await call({ action: 'list', filter: 'site' }, adminHeaders())).data.total, 2)
   assert.equal((await call({ action: 'list', filter: 'active24h' }, adminHeaders())).data.total, 4)
@@ -146,18 +212,16 @@ test('list supports status filters and directory prefix filtering in one read', 
   assert.deepEqual(customPrefix.data.items.map((i) => i.target), ['zero-custom'])
 })
 
-test('batch_delete enforces auth, validates all targets before locking, and deletes prototype keys safely', async () => {
-  const initialItems = Object.create(null)
-  initialItems.keep = { target: 'keep', time: 5, created_at: 1, updated_at: 1 }
-  initialItems.removeA = { target: 'removeA', time: 0, created_at: 1, updated_at: 1 }
-  initialItems['__proto__'] = { target: '__proto__', time: 2, created_at: 1, updated_at: 1 }
-  records.set(blob.COUNTERS_DOC_KEY, { items: initialItems, version: '2.1' })
+test('batch_delete enforces auth, validates all targets before writing, and deletes prototype keys safely', async () => {
+  const initial = Object.create(null)
+  initial.keep = { time: 5, created_at: 1, updated_at: 1 }
+  initial.removeA = { time: 0, created_at: 1, updated_at: 1 }
+  initial['__proto__'] = { time: 2, created_at: 1, updated_at: 1 }
+  seedCounters(initial)
 
-  // Unauthenticated rejected without writes
   assert.equal((await call({ action: 'batch_delete', targets: ['removeA'] })).code, 1000)
-  assert.equal(writes.length, 0)
+  assert.equal(writeCalls, 0)
 
-  // Invalid inputs rejected without acquiring lock or writing
   for (const targets of [
     null,
     'removeA',
@@ -167,22 +231,20 @@ test('batch_delete enforces auth, validates all targets before locking, and dele
   ]) {
     assert.equal((await call({ action: 'batch_delete', targets }, adminHeaders())).code, 1000)
   }
-  assert.equal(writes.length, 0)
+  assert.equal(writeCalls, 0)
 
-  // Empty batch succeeds without acquiring lock
   const emptyRes = await call({ action: 'batch_delete', targets: [] }, adminHeaders())
   assert.equal(emptyRes.code, 0)
   assert.equal(emptyRes.data.deletedCount, 0)
-  assert.equal(writes.length, 0)
+  assert.equal(writeCalls, 0)
 
-  // Valid batch deduplicates and removes existing keys including __proto__
   const delRes = await call({
     action: 'batch_delete',
     targets: ['removeA', 'removeA', '__proto__', 'non-existent']
   }, adminHeaders())
   assert.equal(delRes.code, 0)
   assert.equal(delRes.data.deletedCount, 2)
-  assert.deepEqual(Object.keys(records.get(blob.COUNTERS_DOC_KEY).items), ['keep'])
+  assert.deepEqual([...items.keys()].map(decodeKey), ['keep'])
 })
 
 test('export_all and import_all round-trip daily buckets while remaining compatible with v2.1 backups without daily', async () => {
@@ -192,7 +254,8 @@ test('export_all and import_all round-trip daily buckets while remaining compati
   assert.equal(Object.values(exported.data.daily)[0].sitePv, 1)
   assert.equal(Object.values(exported.data.daily)[0].pageViews, 1)
 
-  const snapshot = structuredClone(records.get(blob.COUNTERS_DOC_KEY))
+  const savedItems = new Map(items)
+  const savedDaily = structuredClone(daily)
   for (const invalidDaily of [
     [],
     'bad',
@@ -206,21 +269,20 @@ test('export_all and import_all round-trip daily buckets while remaining compati
       data: { counters: { page: 1 }, daily: invalidDaily }
     }, adminHeaders())
     assert.equal(badRes.code, 1000)
-    assert.deepEqual(records.get(blob.COUNTERS_DOC_KEY), snapshot)
+    assert.deepEqual(items, savedItems)
+    assert.deepEqual(daily, savedDaily)
   }
 
-  // Round-trip with daily
-  records.set(blob.COUNTERS_DOC_KEY, { items: {}, daily: {}, version: '2.1' })
+  seedCounters({}, {})
   assert.equal((await call({ action: 'import_all', data: exported.data }, adminHeaders())).code, 0)
-  assert.deepEqual(records.get(blob.COUNTERS_DOC_KEY).daily, exported.data.daily)
+  assert.deepEqual(daily, exported.data.daily)
 
-  // Legacy backup omitting daily imports cleanly
   assert.equal((await call({
     action: 'import_all',
     data: { counters: { '/legacy/': 9 } }
   }, adminHeaders())).code, 0)
-  assert.deepEqual(records.get(blob.COUNTERS_DOC_KEY).daily, {})
-  assert.equal(records.get(blob.COUNTERS_DOC_KEY).items['/legacy/'].time, 9)
+  assert.deepEqual(daily, {})
+  assert.equal(items.get(encodeKey('/legacy/')).time, 9)
 })
 
 test('ChallengeMaintenance triggers authenticated batch cleanup and aborts on unmount', async (t) => {
@@ -229,9 +291,11 @@ test('ChallengeMaintenance triggers authenticated batch cleanup and aborts on un
     .replace(/^import .*$/gm, '')
     .replace('export default', 'return')
 
+  const mounted = []
   const unmounted = []
-  const component = new Function('onBeforeUnmount', 'ref', 'requestJson', compiled)(
+  const component = new Function('onBeforeUnmount', 'onMounted', 'ref', 'requestJson', compiled)(
     (fn) => unmounted.push(fn),
+    (fn) => mounted.push(fn),
     ref,
     requestJson
   )
@@ -240,32 +304,109 @@ test('ChallengeMaintenance triggers authenticated batch cleanup and aborts on un
 
   const calls = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    calls.push({ url, auth: options.headers.Authorization })
+    const body = JSON.parse(options.body)
+    calls.push({ url, auth: options.headers.Authorization, action: body.action })
+    if (body.action === 'status') {
+      return Response.json({
+        code: 0,
+        data: { scheduledEnabled: true, lastCleanup: { at: 1700000000000, source: 'scheduled', scanned: 5, deleted: 3 } }
+      })
+    }
     return Response.json({
       code: 0,
       data: { scanned: 25, deleted: 12, skipped: 13, failed: 0, hasMore: true }
     })
   })
 
+  await Promise.all(mounted.map((fn) => fn()))
+  assert.equal(state.scheduledEnabled.value, true)
+  assert.equal(state.lastCleanup.value.source, 'scheduled')
+
   await state.runCleanup()
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].url, '/api/maintenance/challenges')
-  assert.equal(calls[0].auth, `Bearer ${token}`)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].url, '/api/maintenance/challenges')
+  assert.equal(calls[1].auth, `Bearer ${token}`)
   assert.equal(state.result.value.deleted, 12)
   assert.equal(state.result.value.hasMore, true)
+  assert.equal(state.lastCleanup.value.source, 'manual')
   assert.equal(state.error.value, '')
 
   unmounted.forEach((fn) => fn())
 })
 
-test('DataBackup CSV builder escapes spreadsheet formulas, quotes, and adds UTF-8 BOM', () => {
+function setupDataBackup(t) {
   const source = readFileSync(new URL('../src/components/dashboard/DataBackup.vue', import.meta.url), 'utf8')
   const compiled = compileScript(parse(source).descriptor, { id: 'data-backup' }).content
     .replace(/^import .*$/gm, '')
     .replace('export default', 'return')
 
-  const component = new Function('ref', 'ConfirmModal', compiled)(ref, {})
-  const state = component.setup({ token: randomUUID() }, { expose() {}, emit() {} })
+  class TestFileReader {
+    readAsText(file) {
+      this.onload({ target: { result: file.contents } })
+    }
+  }
+  const component = new Function('ref', 'onBeforeUnmount', 'ConfirmModal', 'requestJson', 'FileReader', compiled)(
+    ref, (fn) => t.after(fn), {}, requestJson, TestFileReader
+  )
+  return component.setup({ token: randomUUID() }, { expose() {}, emit() {} })
+}
+
+function selectBackupFile(state, contents) {
+  state.handleFileChange({ target: { files: [{ contents }], value: 'backup.json' } })
+}
+
+test('DataBackup imports counter records and daily history, preserving an omitted or explicit domain list', async t => {
+  const state = setupDataBackup(t)
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/counter')
+    assert.equal(options.method, 'POST')
+    requests.push(JSON.parse(options.body))
+    return Response.json({ code: 0, data: { imported: 1 } })
+  })
+
+  const counters = { '/page/': { target: '/page/', time: 57, created_at: 10, updated_at: 20 } }
+  const dailyBucket = { '2026-12-08': { sitePv: 7, siteUv: 3, pageViews: 5 } }
+  for (const file of [
+    { version: '2.1', items: counters, daily: dailyBucket, updatedAt: 20 },
+    { counters, daily: dailyBucket },
+    { counters, daily: dailyBucket, allowedDomains: ['https://example.com'] },
+    { counters, daily: dailyBucket, allowedDomains: [] }
+  ]) {
+    const priorRequests = requests.length
+    selectBackupFile(state, JSON.stringify(file))
+    assert.equal(state.errorMessage.value, '')
+    assert.equal(state.showImportModal.value, true)
+    assert.equal(requests.length, priorRequests)
+
+    await state.executeImport()
+    assert.equal(requests.length, priorRequests + 1)
+    const { action, data } = requests.at(-1)
+    assert.equal(action, 'import_all')
+    assert.deepEqual(data.counters, counters)
+    assert.deepEqual(data.daily, dailyBucket)
+    assert.equal(Object.hasOwn(data, 'allowedDomains'), Object.hasOwn(file, 'allowedDomains'))
+    assert.deepEqual(data.allowedDomains, file.allowedDomains)
+    assert.equal(state.showImportModal.value, false)
+  }
+})
+
+test('DataBackup leaves confirmation closed for malformed or unrecognized files', t => {
+  const state = setupDataBackup(t)
+  for (const contents of [
+    '{', 'null', '{}', '{"unrecognized":{}}', '{"version":"2.1","items":[]}',
+    '{"version":"2.1","items":{},"daily":[]}', '{"version":"unknown","items":{}}',
+    '{"counters":null,"allowedDomains":[]}', '{"counters":{},"allowedDomains":"example.com"}'
+  ]) {
+    selectBackupFile(state, contents)
+    assert.equal(state.showImportModal.value, false, contents)
+    assert.equal(state.importData.value, null, contents)
+    assert.ok(state.errorMessage.value, contents)
+  }
+})
+
+test('DataBackup CSV builder escapes spreadsheet formulas, quotes, and adds UTF-8 BOM', t => {
+  const state = setupDataBackup(t)
 
   const csv = state.buildCountersCsv({
     '=SUM(1,2)': { time: 5, created_at: 0, updated_at: 0 },

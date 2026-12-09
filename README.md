@@ -6,7 +6,7 @@
 
 <p align="center">
   开源、自托管的网站 PV / UV 计数器<br>
-  基于 EdgeOne Makers / Pages Functions 与 Blob，可替代 LeanCloud 访客统计
+  基于 EdgeOne Makers / Cloud Functions 与 PostgreSQL，可替代 LeanCloud 访客统计
 </p>
 
 <p align="center">
@@ -33,15 +33,17 @@
 | 访问计数 | 单个 / 批量递增，支持站点和页面自定义 Target Key |
 | 统计概览 | 累计 PV / UV、近 14 天趋势、目录前缀分布、热门页面与最近活跃 |
 | 计数管理 | 概览联动筛选、搜索、排序、分页、新建/修改与批量删除 |
-| 登录认证 | Token、Passkey、OIDC，按已配置能力显示登录入口 |
-| 数据维护 | JSON 备份恢复、CSV 报表导出、域名白名单、Challenge 回收与旧 KV 迁移 |
+| 登录认证 | Token 与多设备 Passkey（最多 20 把），按已绑定能力显示登录入口；后台支持重命名或解绑单个 Passkey，以及独立轮换管理员 Token |
+| 数据维护 | JSON 备份恢复（兼容历史 Blob `system/counters.json` 与 LeanCloud 数据）、CSV 报表导出、域名白名单与临时凭证清理 |
 | 界面主题 | 亮色 / 跟随系统 / 暗色，适配桌面和移动端 |
 
 UV 由接入端按浏览器本地记录去重，不代表跨设备独立用户；详见 [计数与访客去重](docs/integration.md#计数与访客去重)。
 
 ## 快速开始
 
-选择以下任意一种方式部署到 EdgeOne Makers：
+本版使用 **Makers PostgreSQL** 作为唯一数据源。新用户可任选下方一种方式创建项目。
+
+> **已有 Blob 实例请先备份。** 可在旧版 Open Kounter 后台点击「导出 JSON」，也可在 EdgeOne（EO）控制台从旧项目的 Blob 存储下载 `system/counters.json`（v2.1）。两种文件都能在新版后台通过「导入 JSON」恢复统计。后台导出的备份还包含域名白名单。选用 EO 快照时，请另行保存原白名单。跟随 `main` 自动部署的项目，请在新版触发部署前完成备份。[从 Blob 版升级](docs/deployment.md#从-blob-版升级)
 
 ### 方式一：Git Clone + CLI
 
@@ -75,7 +77,11 @@ edgeone makers deploy -n open-kounter
 
 三种方式使用相同构建配置：**Vite · Node.js 22 · `npm run build:makers` · 输出目录 `dist`**。
 
-部署完成后，在控制台开启 **Blob 存储**，访问项目网址创建管理员 Token（已预设 `ADMIN_TOKEN` 时直接登录），再按 [网站接入与 AI 迁移](docs/integration.md) 接入统计。完整配置见 [部署指南](docs/deployment.md)。
+**首次部署**时，创建项目后还需完成以下步骤。
+
+1. 在 Makers 控制台的「PostgreSQL」页面创建专用空库，绑定到同一工作空间中刚创建的项目，选择生产环境，变量前缀保留 `MY_PG`。
+2. 使用上面选定的入口重新部署同一项目。通过 Makers 按钮导入的项目，在控制台点击「重新部署」。此次部署会自动建表。[绑定与重新部署说明](docs/deployment.md#postgresql-存储)
+3. 确认部署成功后打开站点，按提示创建管理员 Token（已预设 `ADMIN_TOKEN` 时直接登录），再为网站接入统计。[网站接入指南](docs/integration.md)
 
 ## 界面预览
 
@@ -94,7 +100,7 @@ edgeone makers deploy -n open-kounter
 
 ![亮色系统设置，展示登录认证、来源白名单、数据备份与存储维护](other/demoOfAdminLight.webp)
 
-![登录页：Token、Passkey 与 OIDC](other/demoOfLogin.webp)
+![登录页：Token 与 Passkey](other/demoOfLogin.webp)
 
 </details>
 
@@ -104,10 +110,9 @@ edgeone makers deploy -n open-kounter
 |---|---|
 | [部署与配置](docs/deployment.md) | Git Clone + CLI、CNB Fork 按钮、Makers 按钮及部署后配置 |
 | [网站接入与 AI 迁移](docs/integration.md) | 适配器行为、UV 去重和 LeanCloud 迁移 Skill |
-| [API 参考](docs/api.md) | 请求参数、响应示例、鉴权、OIDC 和 Passkey |
+| [API 参考](docs/api.md) | 请求参数、响应示例、鉴权与 Passkey |
 | [维护与升级](docs/maintenance.md) | 原生定时清理、旧版本升级及数据维护 |
 | [开发指南](docs/development.md) | 主仓库工作流、目录职责、本地验证和文档维护 |
-| [Blob 并发与恢复设计](docs/blob-concurrency.md) | 存储边界、遗留锁恢复与后续方案 |
 
 开发和 PR 请提交到 **CNB 主仓库**。GitHub 的 `main` 由 CNB 单向同步，详细约定见 [开发指南](docs/development.md#主仓库与镜像)。
 

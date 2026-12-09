@@ -1,15 +1,15 @@
 <script setup>
 import { ref } from 'vue'
 
+import AdminTokenManager from './dashboard/AdminTokenManager.vue'
 import AnalyticsOverview from './dashboard/AnalyticsOverview.vue'
 import ChallengeMaintenance from './dashboard/ChallengeMaintenance.vue'
 import CounterList from './dashboard/CounterList.vue'
 import DataBackup from './dashboard/DataBackup.vue'
+import DiagnosticsPanel from './dashboard/DiagnosticsPanel.vue'
 import DomainConfig from './dashboard/DomainConfig.vue'
 import IntegrationGuide from './dashboard/IntegrationGuide.vue'
-import OidcManager from './dashboard/OidcManager.vue'
 import PasskeyManager from './dashboard/PasskeyManager.vue'
-import SingleCounterManager from './dashboard/SingleCounterManager.vue'
 
 defineProps(['token'])
 
@@ -18,17 +18,24 @@ const summary = ref(null)
 const summaryState = ref({ loading: true, error: '' })
 const activeFilter = ref('all')
 const activePrefix = ref('')
+const hasPasskey = ref(false)
 const counterListRef = ref(null)
 const domainConfigRef = ref(null)
+const diagnosticsRef = ref(null)
 const listAnchorRef = ref(null)
 
 const handleRefreshList = () => {
   counterListRef.value?.loadCounters()
 }
 
+const handleRefreshDiagnostics = () => {
+  diagnosticsRef.value?.runDiagnostics()
+}
+
 const handleFullRefresh = () => {
   handleRefreshList()
   domainConfigRef.value?.loadConfig()
+  handleRefreshDiagnostics()
 }
 
 const scrollToCounterList = () => {
@@ -118,7 +125,7 @@ const handleSelectTarget = (target) => {
           activeTab === 'analytics'
             ? '全宽展示统计趋势、目录分布与计数器列表'
             : activeTab === 'settings'
-              ? '配置无密码登录、来源白名单、数据备份与存储清理'
+              ? '管理通行密钥、管理员 Token、来源白名单与数据备份维护'
               : '查看公开计数与管理 API 语法、适配器约定与 AI 迁移命令'
         }}
       </p>
@@ -150,37 +157,36 @@ const handleSelectTarget = (target) => {
       </div>
     </div>
 
-    <!-- 分区二：系统设置与维护 -->
+    <!-- 分区二：系统设置与维护（3 + 3 对称双栏布局） -->
     <div v-show="activeTab === 'settings'" class="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
-      <div class="space-y-5">
-        <div>
-          <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-3">身份认证与访问控制</h2>
-          <div class="space-y-4">
-            <PasskeyManager :token="token" />
-            <OidcManager :token="token" />
-            <DomainConfig
-              ref="domainConfigRef"
-              :token="token"
-            />
-          </div>
-        </div>
+      <div class="space-y-4">
+        <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">身份认证与访问控制</h2>
+        <PasskeyManager
+          :token="token"
+          @passkey-state="hasPasskey = $event"
+        />
+        <AdminTokenManager
+          :token="token"
+          :has-passkey="hasPasskey"
+        />
+        <DomainConfig
+          ref="domainConfigRef"
+          :token="token"
+          @change="handleRefreshDiagnostics"
+        />
       </div>
 
-      <div class="space-y-5">
-        <div>
-          <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-3">数据管理与存储维护</h2>
-          <div class="space-y-4">
-            <DataBackup
-              :token="token"
-              @refresh="handleFullRefresh"
-            />
-            <ChallengeMaintenance :token="token" />
-            <SingleCounterManager
-              :token="token"
-              @refresh="handleRefreshList"
-            />
-          </div>
-        </div>
+      <div class="space-y-4">
+        <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">数据管理与运维工具</h2>
+        <DataBackup
+          :token="token"
+          @refresh="handleFullRefresh"
+        />
+        <DiagnosticsPanel
+          ref="diagnosticsRef"
+          :token="token"
+        />
+        <ChallengeMaintenance :token="token" />
       </div>
     </div>
 

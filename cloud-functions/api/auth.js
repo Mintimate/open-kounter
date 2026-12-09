@@ -1,18 +1,10 @@
 import {
-    consumeManagementToken,
-    createStore,
-    jsonResponse,
-    optionsResponse,
-    RES_CODE
+  consumeManagementToken,
+  createAuthStore,
+  jsonResponse,
+  optionsResponse,
+  RES_CODE
 } from './_api.js'
-import {
-    consumeTransientJson,
-    loadSystemState,
-    oidcSessionKey,
-    updateSystemState
-} from './_blobStore.js'
-
-import { hashOidcValue } from './_oidc.js'
 
 export async function onRequest(context) {
   const { request, env } = context
@@ -21,30 +13,25 @@ export async function onRequest(context) {
     return optionsResponse(request)
   }
 
-  const store = createStore(context)
-
   try {
+    const authStore = createAuthStore(context)
     if (request.method !== 'POST') {
       throw new Error('Method not allowed')
     }
 
     const body = await request.json()
-    const { action, token, newToken, managementToken, oidcSession } = body
+    const { action, token, newToken, managementToken } = body
     if (newToken !== undefined && (typeof newToken !== 'string' || !newToken)) throw new Error('Invalid new token')
-    const state = await loadSystemState(store)
+
+    const state = await authStore.getState()
     const effectiveToken = env.ADMIN_TOKEN || state.token || null
 
     if (action === 'get_status') {
-      const hasOidcConfig = !!(env.OIDC_ISSUER && env.OIDC_CLIENT_ID && env.OIDC_CLIENT_SECRET && env.OIDC_REDIRECT_URI)
-      const oidcBound = !!(state.oidc && state.oidc.sub)
-
       return jsonResponse(request, {
         code: RES_CODE.SUCCESS,
         data: {
           hasAdminToken: !!env.ADMIN_TOKEN,
-          initialized: !!effectiveToken,
-          // OIDC 登录按钮仅在配置完整且已绑定时显示
-          oidcLoginEnabled: hasOidcConfig && oidcBound && state.oidc.issuer === env.OIDC_ISSUER
+          initialized: !!effectiveToken
         }
       })
     }
@@ -53,21 +40,6 @@ export async function onRequest(context) {
       return jsonResponse(request, {
         code: RES_CODE.FAIL,
         message: 'Not initialized'
-      })
-    }
-
-    // OIDC session 验证
-    if (action === 'oidc_verify' && oidcSession) {
-      const sessionData = await consumeTransientJson(store, oidcSessionKey(oidcSession))
-      if (!sessionData || sessionData.issuer !== env.OIDC_ISSUER
-        || sessionData.issuer !== state.oidc?.issuer || sessionData.sub !== state.oidc?.sub
-        || sessionData.boundAt !== state.oidc?.boundAt
-        || sessionData.tokenHash !== hashOidcValue(effectiveToken)) {
-        throw new Error('Invalid or expired OIDC session')
-      }
-      return jsonResponse(request, {
-        code: RES_CODE.SUCCESS,
-        data: { authorized: true, token: effectiveToken }
       })
     }
 
@@ -86,25 +58,20 @@ export async function onRequest(context) {
         })
       }
 
-      await updateSystemState(store, (current) => ({
-        ...current,
-        token: env.ADMIN_TOKEN,
-        initializedAt: current.initializedAt || Date.now(),
-        updatedAt: Date.now()
-      }))
+      await authStore.syncAdminToken(env.ADMIN_TOKEN)
 
       return jsonResponse(request, {
         code: RES_CODE.SUCCESS,
-        message: 'Blob token synced with ADMIN_TOKEN'
+        message: 'Admin token synced with ADMIN_TOKEN'
       })
     }
 
     let authorized = false
 
-    if (token && (token === effectiveToken || (env.ADMIN_TOKEN && token === env.ADMIN_TOKEN))) {
+    if (token && token === effectiveToken) {
       authorized = true
     } else if (managementToken && newToken) {
-      const managementData = await consumeManagementToken(store, managementToken)
+      const managementData = await consumeManagementToken(authStore, managementToken)
       if (managementData) {
         authorized = true
       }
@@ -118,12 +85,7 @@ export async function onRequest(context) {
     }
 
     if (newToken) {
-      await updateSystemState(store, (current) => ({
-        ...current,
-        token: newToken,
-        initializedAt: current.initializedAt || Date.now(),
-        updatedAt: Date.now()
-      }))
+      await authStore.updateToken(newToken)
 
       return jsonResponse(request, {
         code: RES_CODE.SUCCESS,
@@ -135,7 +97,8 @@ export async function onRequest(context) {
       code: RES_CODE.SUCCESS,
       data: {
         authorized: true,
-        initialized: !!state.token || !!env.ADMIN_TOKEN
+        initialized: !!state.token || !!env.ADMIN_TOKEN,
+        hasAdminToken: !!env.ADMIN_TOKEN
       }
     })
   } catch (error) {
