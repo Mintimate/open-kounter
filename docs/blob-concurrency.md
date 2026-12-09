@@ -2,6 +2,8 @@
 
 [返回首页](../README.md) · [维护与升级](maintenance.md) · [API 参考](api.md)
 
+本文描述 `OPEN_KOUNTER_STORAGE=blob` 的并发行为。PostgreSQL 模式通过事务和行锁完成计数及凭据消费。已有站点需要保留数据时按[全库迁移步骤](maintenance.md#从-blob-迁入-postgresql)切换。
+
 ## 锁与互斥机制
 
 项目使用 EdgeOne Cloud Functions 与 `@edgeone/pages-blob` 存储，维持 `system/counters.json` 的 `2.1` 数据格式。核心读取路径统一启用 `strong` 强一致模式，所有文档修改均通过 `_blobStore.js` 的锁入口串行执行：

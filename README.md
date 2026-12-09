@@ -6,7 +6,7 @@
 
 <p align="center">
   开源、自托管的网站 PV / UV 计数器<br>
-  基于 EdgeOne Makers / Pages Functions 与 Blob，可替代 LeanCloud 访客统计
+  基于 EdgeOne Makers / Pages Functions，默认使用 Blob，可选 PostgreSQL，可替代 LeanCloud 访客统计
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@
 | 访问计数 | 单个 / 批量递增，支持站点和页面自定义 Target Key |
 | 统计概览 | 累计 PV / UV、近 14 天趋势、目录前缀分布、热门页面与最近活跃 |
 | 计数管理 | 概览联动筛选、搜索、排序、分页、新建/修改与批量删除 |
-| 登录认证 | Token、Passkey、OIDC，按已配置能力显示登录入口 |
+| 登录认证 | Token、多设备 Passkey 和多身份 OIDC，按已配置能力显示登录入口。后台支持重命名或解绑单个 Passkey，以及按身份解绑 OIDC |
 | 数据维护 | JSON 备份恢复、CSV 报表导出、域名白名单、Challenge 回收与旧 KV 迁移 |
 | 界面主题 | 亮色 / 跟随系统 / 暗色，适配桌面和移动端 |
 
@@ -75,7 +75,7 @@ edgeone makers deploy -n open-kounter
 
 三种方式使用相同构建配置：**Vite · Node.js 22 · `npm run build:makers` · 输出目录 `dist`**。
 
-部署完成后，在控制台开启 **Blob 存储**，访问项目网址创建管理员 Token（已预设 `ADMIN_TOKEN` 时直接登录），再按 [网站接入与 AI 迁移](docs/integration.md) 接入统计。完整配置见 [部署指南](docs/deployment.md)。
+默认部署使用 **Blob 存储**。在控制台开通 Blob 后，访问项目网址创建管理员 Token（已预设 `ADMIN_TOKEN` 时直接登录），再按 [网站接入与 AI 迁移](docs/integration.md) 接入统计。选择 Makers PostgreSQL 前，请先查看绑定步骤及空库自动建表的现网验证记录。[PostgreSQL 部署说明](docs/deployment.md#postgresql-存储)
 
 ## 界面预览
 

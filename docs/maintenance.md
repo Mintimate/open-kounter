@@ -6,13 +6,23 @@
 
 早期版本使用 EdgeOne Pages KV 存储计数、配置与认证信息。由于 KV 全球节点采用最终一致同步，刚写入的计数在后台列表或随后的读取中可能短暂不可见，域名白名单、Token 与 Passkey 状态也会出现跨节点延迟。
 
-当前版本改用 `@edgeone/pages-blob` 作为主存储，核心读路径启用 `strong` 强一致模式，绕过边缘缓存直接读取最新数据。需要注意：强一致读并不等于原子递增，并发写入仍依赖分布式锁互斥；锁等待超时会返回失败，函数异常中断也可能留下遗留锁（不会自动抢占）。完整的并发边界与恢复流程见 [Blob 并发与恢复设计](blob-concurrency.md)。
+当前默认使用 `@edgeone/pages-blob`，核心读路径启用 `strong` 强一致模式，绕过边缘缓存直接读取最新数据。需要注意：强一致读并不等于原子递增，并发写入仍依赖分布式锁互斥；锁等待超时会返回失败，函数异常中断也可能留下遗留锁（不会自动抢占）。完整的并发边界与恢复流程见 [Blob 并发与恢复设计](blob-concurrency.md)。
+
+## 从 Blob 迁入 PostgreSQL
+
+`OPEN_KOUNTER_STORAGE` 同时决定构建是否打包数据库迁移，以及云函数使用的读写目标。更改该变量不会搬运已有数据。要保留已有数据，先确认目标数据库已经成功部署[正式迁移文件](../db/migrations/)，再使用专用接口转移。迁移包含计数、日桶、管理员配置、白名单、OIDC 身份、Passkey 用户与设备凭证，以及有效短期凭据和消费状态。后台「导出 JSON」只覆盖计数、趋势和白名单。
+
+1. 确认绑定目标数据库，记录源项目和 Blob Store 名称，并确认目标中的现有数据可以被完整替换。在受控的维护环境设置至少 32 字符的随机 `OPEN_KOUNTER_MIGRATION_KEY` 以及 `OPEN_KOUNTER_STORAGE_MAINTENANCE=1`。维护窗口须覆盖所有向源或目标写入的部署，等待在途请求完成。
+2. 使用专用密钥请求 `POST /api/maintenance/storage`，先提交 `{"action":"plan"}`，复核两侧数量与指纹，再用同一次计划给出的 `expectedSource`、`expectedDestination` 提交 `apply`。目标写入在单个数据库事务中执行。若源或目标已变化，重新核对计划；若响应中断，先执行 `verify` 检查结果。[请求字段](api.md#全库迁移接口)
+3. `verify` 成功后，将正常部署的构建和运行环境均切换为 `OPEN_KOUNTER_STORAGE=postgresql`，解除维护状态并移除迁移密钥，重新部署。回读计数、白名单和身份绑定，并用原有登录方式验收。
+
+源 Blob 数据会保留。PostgreSQL 尚未接收新写入时，可切回已核对的原 Blob Store。接收新计数、登录或凭据更新后，旧 Blob 副本不能代表当前状态；回退前须冻结写入，并先恢复和核对包含这些变更的完整快照。
 
 ## Challenge 清理
 
 前端在 Passkey 流程取消或失败时会尽力清理当次生成的 Challenge，但遇到断网、浏览器强退或响应未到达时，仍可能遗留过期的原始文档。
 
-管理员可在后台「系统设置与维护 → Challenge 存储维护」卡片中一键触发分批清理，或携带管理员 Bearer Token 调用 `POST /api/maintenance/challenges`（参数与返回字段见 [API：回收过期 Challenge](api.md#回收过期-challenge)）。清理仅删除已过期满 60 秒的原始 Challenge，不会删除一次性消费回执、Passkey 凭证、用户数据或其他业务锁。
+管理员可在后台「系统设置与维护 → Challenge 存储维护」卡片中一键触发分批清理，或携带管理员 Bearer Token 调用 `POST /api/maintenance/challenges`（参数与返回字段见 [API：回收过期 Challenge](api.md#回收过期-challenge)）。Blob 模式按游标扫描，PostgreSQL 模式对关系表分批加行锁。清理仅删除已过期满 60 秒的原始 Challenge，不会删除一次性消费回执、Passkey 凭证、用户数据或其他业务锁。
 
 ## 原生定时清理
 
@@ -31,7 +41,7 @@
 
 ## 升级注意事项
 
-升级前建议先在后台导出计数器与域名配置备份。当前版本沿用 `system/counters.json` 的 `2.1` 数据结构，已有 Blob 计数无需格式迁移。
+升级前建议先在后台导出计数器与域名配置备份。Blob 模式沿用 `system/counters.json` 的 `2.1` 数据结构，已有 Blob 计数无需格式迁移。
 
 - **条件创建冲突排障**：若写入计数或系统状态时返回失败，且报错提示条件创建冲突（对象已存在），说明连续两次强一致读取均未命中（返回 `404`），但存储层拦截了随后可能覆盖已有文档的创建请求。请先核对当前部署绑定的项目与 Blob Store 名称；若确认文档确已丢失或损坏，可通过后台「数据备份与恢复」执行全量导入（`import_all`）恢复。原理详见 [首次写入与瞬态 404 防护](blob-concurrency.md#首次写入与瞬态-404-防护)。
 - **Passkey 兼容**：旧版凭证会在首次验签成功后自动升级为 COSE 公钥格式；若旧凭证无法解析，使用管理员 Token 登录后重新绑定即可。平台内部请求域名与公开访问域名不一致时，请显式配置 `PASSKEY_ORIGIN`。

@@ -4,10 +4,12 @@
 
 主 API 基础路径为 `/api`，旧版 KV 只读迁移出口为 `/legacy-api/migrate`。除 `OPTIONS` 预检返回 `204`、OIDC 浏览器跳转返回 `302` 外，其余接口统一返回 HTTP `200` 的 JSON，通过业务码区分结果：`code: 0` 表示成功、`1000` 表示失败、`1404` 表示目标不存在，调用方须检查业务 `code`。
 
+计数、配置、认证和旧 KV 导入使用 `OPEN_KOUNTER_STORAGE` 选定的后端。PostgreSQL 模式的数据库错误通过失败业务码返回。递增请求遇到不确定结果时须先核对数据。[存储配置](deployment.md#postgresql-存储)
+
 **参数与防覆盖约束**：
 - **Target Key**：读取、递增、设置、删除及导入统一要求非空且非纯空白字符串，长度 `≤ 2048`，合法键值原样保留。
 - **计数值**：必须为非负安全整数（`0` ～ `Number.MAX_SAFE_INTEGER`，或纯数字字符串）；负数、小数、混合文本及溢出值均直接拒绝且不落盘。
-- **首次写入保护**：首次创建计数或系统状态文档时若检测到存储层已存在同名对象，接口会返回 `code: 1000` 并拦截写入，防止瞬态读取未命中覆盖已有数据，详见 [首次写入与瞬态 404 防护](blob-concurrency.md#首次写入与瞬态-404-防护)。
+- **Blob 首次写入保护**：首次创建计数或系统状态文档时若检测到存储层已存在同名对象，接口会返回 `code: 1000` 并拦截写入，防止瞬态读取未命中覆盖已有数据，详见 [首次写入与瞬态 404 防护](blob-concurrency.md#首次写入与瞬态-404-防护)。
 
 ## 公开接口 (无需认证)
 
@@ -185,7 +187,7 @@
   }
   ```
 
-**导入校验**：`data.counters` 必须为对象（允许 `{}` 清空）；Key 与计数值遵循上述共同规则，记录形式使用 `time`，可选时间戳 `created_at` / `updated_at` 为非负安全整数。可选 `data.daily` 缺省时置为空对象（兼容旧版无 `daily` 备份），提供时校验 `YYYY-MM-DD` 有效日期及非负安全整数并保留最近 30 天。可选 `allowedDomains` 与白名单配置接口使用相同校验及规范化。先完整校验，再在锁内覆盖，写入失败不会因为预先删除而丢失旧计数。计数与域名配置属于两个文档，不提供跨文档事务。
+**导入校验**：`data.counters` 必须为对象（允许 `{}` 清空）；Key 与计数值遵循上述共同规则，记录形式使用 `time`，可选时间戳 `created_at` / `updated_at` 为非负安全整数。可选 `data.daily` 缺省时置为空对象（兼容旧版无 `daily` 备份），提供时校验 `YYYY-MM-DD` 有效日期及非负安全整数并保留最近 30 天。可选 `allowedDomains` 与白名单配置接口使用相同校验及规范化。Blob 在文档锁内替换计数和日桶，PostgreSQL 在一个数据库事务内替换两张表，均先校验再写入。域名白名单随后单独更新；若该步失败，应分别回读计数和配置。后台 JSON 备份与 CSV 均不包含 Passkey、OIDC 和会话数据。
 
 ### 7. 配置域名白名单
 
@@ -230,7 +232,8 @@ OIDC 相关接口用于单点登录绑定、登录回调和状态管理。
   ```json
   { "action": "get_status" }
   ```
-- **说明**: 查询 OIDC 是否已配置、是否已绑定；解绑需携带 `Authorization: Bearer <YOUR_TOKEN>` 并传入 `{ "action": "unbind" }`。
+- 公开查询仅返回 `configured` 和 `bound` 两个布尔值。携带有效的管理员 Bearer Token 时，还会返回 `currentIssuerHost` 和 `identities`。列表中的 `maskedSub` 和脱敏后的 `email` 用于显示，`issuer`、`sub` 用于选定身份。
+- 解绑需携带管理员 Bearer Token。传入 `{ "action": "unbind", "issuer": "...", "sub": "..." }` 可解绑指定身份。仅传入 `{ "action": "unbind" }` 会解绑全部身份。成功响应中的 `data.unboundCount` 是实际解绑数量。
 
 ### 4. 使用 OIDC Session 换取管理 Token
 
@@ -242,9 +245,17 @@ OIDC 相关接口用于单点登录绑定、登录回调和状态管理。
     "oidcSession": "<session-id>"
   }
   ```
-- **说明**: 前端在 OIDC 回调后自动调用；Session 通过条件创建消费回执保证只能成功交换一次，同时核对当前绑定身份、绑定时间和 Token 摘要。解绑、重新绑定或 Token 变更后，旧 Session 失效。
+- **说明**: 前端在 OIDC 回调后自动调用；Session 在 Blob 中通过条件创建消费回执、在 PostgreSQL 中通过行锁保证单次交换，同时核对当前绑定身份、绑定时间和 Token 摘要。解绑、重新绑定或 Token 变更后，旧 Session 失效。
 
 ## Passkey 校验与兼容
+
+同一管理员可以绑定多台设备或硬件安全密钥。`POST /api/passkey` 接收 `{ "action": "...", "data": { ... } }`。登录页通过公开的 `get_status` 查询 `{ "username": "admin" }`，返回的 `data` 只包含 `enabled` 和 `count`。
+
+| 后台 action | `data` 字段 | 行为 |
+|---|---|---|
+| `listCredentials` | `username` | 使用管理员 Bearer Token 列出设备，包括凭证 ID、备注、绑定和最近使用时间。响应的 `meta` 提供 `rpId` 和 `userId` |
+| `renameCredential` | `username`、`credentialId`、`label` | 使用管理员 Bearer Token 修改选中凭证的备注。去除首尾空白后长度须为 1–64 |
+| `deleteCredential` | `username`、`credentialId` | 使用管理员 Bearer Token 解绑选中凭证。也可在不带鉴权头时传入该用户的一次性 `data.managementToken` |
 
 - **强校验与用户验证**：服务端基于 `@simplewebauthn/server` 校验 Challenge、可信 Origin、RP ID、用户存在/验证标志及签名计数器；注册与登录均强制 `userVerification: required`。
 - **用途隔离**：`generateAuthenticationOptions` 支持 `data.purpose`（默认 `authentication`，生成管理凭证前须传 `management`），两类 Challenge 严格隔离、不可混用，且管理凭证仅可一次性消费。
@@ -253,7 +264,7 @@ OIDC 相关接口用于单点登录绑定、登录回调和状态管理。
 
 ## Passkey Challenge 生命周期与清理
 
-- **多流程并行隔离**：每次注册、登录或管理验证均使用独立随机 ID 条件创建有效期 5 分钟的 Challenge，互不覆盖或续期；签名计数器更新与重新绑定替换旧凭证仍在用户锁内串行执行。
+- **多流程并行隔离**：每次注册、登录或管理验证都创建有效期 5 分钟且 ID 独立的 Challenge。注册 Challenge 仅保存管理员 Token 的摘要，用户记录不保存管理员 Token。Blob 用户锁或 PostgreSQL 事务保护凭证列表和签名计数器更新，同一管理员并行注册的多个设备可以共存。
 - **前端主动取消**：当用户取消弹窗、认证失败、卸载组件或离开页面（`pagehide`）时，前端会调用 `POST /api/passkey`（`{ "action": "cancelChallenge", "data": { "challengeId": "<本次 ID>" } }`，5 秒独立超时 + `keepalive`）尽力清理本次 Challenge。取消未过期 Challenge 仍保留防重放消费回执，不影响其他并行流程。
 
 ### 回收过期 Challenge
@@ -272,4 +283,23 @@ OIDC 相关接口用于单点登录绑定、登录回调和状态管理。
 | `failed` | 读取、JSON 解析或删除失败的条目数（`code: 0` 时仍可能大于 `0`） |
 | `hasMore` | 是否仍有剩余条目待扫描；为 `true` 时可继续调用同一接口续扫 |
 
-**执行与安全边界**：单批最多扫描 100 条，仅删除 `passkey/challenges/` 下已过期至少 60 秒的原文档（保留 `auth/consumed/` 回执），单次协作预算约 10 秒，进度持久化于 `system/maintenance/passkey-challenges.json` 并在全扫完成后归零。该接口与旧版 KV 迁移共用不可抢占锁，锁忙时直接返回失败等待下次重试。详见 [Blob 并发与恢复设计](blob-concurrency.md) 与 [原生定时清理](maintenance.md#原生定时清理)。
+**Blob 执行边界**：单批最多扫描 100 条，仅删除 `passkey/challenges/` 下已过期至少 60 秒的原文档（保留 `auth/consumed/` 回执），单次协作预算约 10 秒，进度持久化于 `system/maintenance/passkey-challenges.json` 并在全扫完成后归零。该接口与旧版 KV 迁移共用不可抢占锁，锁忙时直接返回失败等待下次重试。详见 [Blob 并发与恢复设计](blob-concurrency.md) 与 [原生定时清理](maintenance.md#原生定时清理)。
+
+PostgreSQL 模式对 `open_kounter_ephemeral_tokens` 中的过期未消费 Challenge 分批加行锁回收，保留已消费凭据的记录。两种后端返回相同的清理统计字段。
+
+## 后台存储状态
+
+`POST /api/auth` 支持 `{"action":"get_storage_info"}`，需要管理员 Bearer Token。成功响应的 `data` 包含 `storageMode`、`hasAdminToken`、`oidcConfigured`、`oidcBoundCount`、`passkeyCount`、`allowedDomainCount`、`initializedAt` 和 `updatedAt`。公开的 `get_status` 仅供登录页检测，不返回存储模式或数据库地址。
+
+## 全库迁移接口
+
+`POST /api/maintenance/storage` 从项目的 Blob Store 向已绑定的 PostgreSQL 复制应用数据。请求头使用 `Authorization: Bearer <OPEN_KOUNTER_MIGRATION_KEY>`。未配置专用密钥时接口关闭。响应返回数量、指纹和状态，认证数据在服务端处理。
+
+| `action` | 请求参数 | 响应或行为 |
+|---|---|---|
+| `inspect` | `component` 为 `source` 或 `destination` | 检查源 Blob 的首个枚举页或目标数据库摘要，并返回耗时 |
+| `plan` | 无 | 完整校验源数据，返回 `source.fingerprint`、`destination.fingerprint` 及两侧数量 |
+| `apply` | `expectedSource`、`expectedDestination` 均取自同一份计划 | 要求 `OPEN_KOUNTER_STORAGE_MAINTENANCE=1`，核对指纹，在目标库中执行全量替换并对账 |
+| `verify` | 无 | 重新比较完整的源与目标，成功时返回 `verified: true` |
+
+操作顺序和回退限制见[从 Blob 迁入 PostgreSQL](maintenance.md#从-blob-迁入-postgresql)。
