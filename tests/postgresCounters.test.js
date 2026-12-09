@@ -104,6 +104,9 @@ test('public counter GET and batch_inc use PostgreSQL from the normal request en
   const calls = []
   t.mock.method(globalThis, 'fetch', (url, options) => {
     const { op, payload } = JSON.parse(options.body)
+    if (url.endsWith('/open_kounter_auth_v1') && op === 'get_state') {
+      return Response.json({ token: null, allowedDomains: [], ignoredTargets: [], initializedAt: 0, updatedAt: 0, version: '3.0', passkeyCount: 0 })
+    }
     calls.push(op)
     if (op === 'get') return Response.json(null)
     assert.deepEqual(payload.keys, [encode('page'), encode('page')])

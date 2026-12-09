@@ -52,11 +52,14 @@ beforeEach(() => {
     const { op, payload } = JSON.parse(options.body)
     if (url.endsWith('/open_kounter_auth_v1')) {
       if (op === 'get_state') {
-        return Response.json({ token: env.ADMIN_TOKEN, allowedDomains, initializedAt: 1, updatedAt: 1, version: '3.0', passkeyCount: 0 })
+        return Response.json({ token: env.ADMIN_TOKEN, allowedDomains, ignoredTargets: [], lastChallengeCleanup: null, initializedAt: 1, updatedAt: 1, version: '3.0', passkeyCount: 0 })
       }
       if (op === 'set_allowed_domains') {
         allowedDomains = payload.allowedDomains
         return Response.json(allowedDomains)
+      }
+      if (op === 'set_ignored_targets') {
+        return Response.json(payload.ignoredTargets)
       }
       throw new Error(`Unexpected auth op: ${op}`)
     }
@@ -288,9 +291,11 @@ test('ChallengeMaintenance triggers authenticated batch cleanup and aborts on un
     .replace(/^import .*$/gm, '')
     .replace('export default', 'return')
 
+  const mounted = []
   const unmounted = []
-  const component = new Function('onBeforeUnmount', 'ref', 'requestJson', compiled)(
+  const component = new Function('onBeforeUnmount', 'onMounted', 'ref', 'requestJson', compiled)(
     (fn) => unmounted.push(fn),
+    (fn) => mounted.push(fn),
     ref,
     requestJson
   )
@@ -299,19 +304,31 @@ test('ChallengeMaintenance triggers authenticated batch cleanup and aborts on un
 
   const calls = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    calls.push({ url, auth: options.headers.Authorization })
+    const body = JSON.parse(options.body)
+    calls.push({ url, auth: options.headers.Authorization, action: body.action })
+    if (body.action === 'status') {
+      return Response.json({
+        code: 0,
+        data: { scheduledEnabled: true, lastCleanup: { at: 1700000000000, source: 'scheduled', scanned: 5, deleted: 3 } }
+      })
+    }
     return Response.json({
       code: 0,
       data: { scanned: 25, deleted: 12, skipped: 13, failed: 0, hasMore: true }
     })
   })
 
+  await Promise.all(mounted.map((fn) => fn()))
+  assert.equal(state.scheduledEnabled.value, true)
+  assert.equal(state.lastCleanup.value.source, 'scheduled')
+
   await state.runCleanup()
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].url, '/api/maintenance/challenges')
-  assert.equal(calls[0].auth, `Bearer ${token}`)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].url, '/api/maintenance/challenges')
+  assert.equal(calls[1].auth, `Bearer ${token}`)
   assert.equal(state.result.value.deleted, 12)
   assert.equal(state.result.value.hasMore, true)
+  assert.equal(state.lastCleanup.value.source, 'manual')
   assert.equal(state.error.value, '')
 
   unmounted.forEach((fn) => fn())

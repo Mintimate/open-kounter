@@ -64,7 +64,7 @@ test('all current function endpoints are registered; helper modules and static a
   const result = app.build({ OPEN_KOUNTER_CLEANUP_SECRET: secret() })
   const { routes, schedules } = app.manifest()
   const expectedCloud = [
-    '/api/auth', '/api/counter', '/api/init', '/api/passkey', '/api/maintenance/challenges'
+    '/api/auth', '/api/badge', '/api/counter', '/api/init', '/api/passkey', '/api/maintenance/challenges'
   ]
   assert.equal(result.routeCount, expectedCloud.length)
   assert.equal(result.scheduleCount, 1)
