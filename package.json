@@ -11,9 +11,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@edgeone/pages-blob": "^0.0.14",
     "@simplewebauthn/server": "^13.3.3",
-    "jose": "^6.2.12",
     "vue": "^3.3.28",
     "vue-router": "^5.0.2"
   },

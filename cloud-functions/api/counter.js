@@ -1,4 +1,3 @@
-import { formatStatsDayKey, listRecentDayKeys } from './_blobStore.js'
 import { createCounterStore } from './_counterStore.js'
 import {
   createAuthStore,
@@ -9,12 +8,13 @@ import {
   successResponse
 } from './_api.js'
 import {
+  formatStatsDayKey,
   isCounterOriginAllowed,
+  listRecentDayKeys,
   normalizeAllowedDomains,
   validateCounterTarget,
   validateCounterValue
 } from './_counterValidation.js'
-import { importLegacyBundle, migrateFromLegacy } from './_legacyMigration.js'
 
 const STALE_COUNTER_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -38,7 +38,7 @@ export async function onRequest(context) {
 
   try {
     const authStore = createAuthStore(context)
-    const getCounters = () => createCounterStore(authStore.rawBlobStore, env)
+    const getCounters = () => createCounterStore(env)
     const url = new URL(request.url)
 
     if (request.method === 'GET') {
@@ -58,7 +58,7 @@ export async function onRequest(context) {
     }
 
     const body = await request.json()
-    const { action, target, requests, value, legacyToken, legacyBundle } = body
+    const { action, target, requests, value } = body
 
     if (action === 'inc') {
       validateCounterTarget(target)
@@ -192,14 +192,6 @@ export async function onRequest(context) {
       }
 
       return successResponse(request, { imported })
-    }
-
-    if (action === 'migrate_legacy') {
-      const auth = await requireAuth(request, authStore, env)
-      const migration = legacyBundle
-        ? await importLegacyBundle(authStore, env, legacyBundle)
-        : await migrateFromLegacy(request, env, authStore, legacyToken || body.token || auth.token)
-      return successResponse(request, migration)
     }
 
     if (action === 'batch_inc') {

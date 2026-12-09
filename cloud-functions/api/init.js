@@ -2,10 +2,8 @@ import {
   createAuthStore,
   jsonResponse,
   optionsResponse,
-  RES_CODE,
-  requireAuth
+  RES_CODE
 } from './_api.js'
-import { importLegacyBundle, migrateFromLegacy } from './_legacyMigration.js'
 
 export async function onRequest(context) {
   const { request, env } = context
@@ -21,29 +19,8 @@ export async function onRequest(context) {
     }
 
     const body = await request.json()
-    const { token, action, legacyToken, legacyBundle } = body
+    const { token } = body
     const state = await authStore.getState()
-    const isInitialized = !!(state.token || env.ADMIN_TOKEN)
-
-    if (action === 'migrate_from_legacy') {
-      if (isInitialized) {
-        await requireAuth(request, authStore, env)
-      }
-
-      const migrationToken = legacyToken || token
-      if (!migrationToken) {
-        throw new Error('Missing token')
-      }
-
-      const migrationOptions = { requireUninitialized: !isInitialized }
-      const result = legacyBundle
-        ? await importLegacyBundle(authStore, env, legacyBundle, migrationOptions)
-        : await migrateFromLegacy(request, env, authStore, migrationToken, migrationOptions)
-      return jsonResponse(request, {
-        code: RES_CODE.SUCCESS,
-        data: result
-      })
-    }
 
     const initToken = env.ADMIN_TOKEN || token
     if (!initToken) {

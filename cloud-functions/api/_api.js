@@ -1,10 +1,4 @@
 import { createAuthStore } from './_authStore.js'
-import {
-  consumeTransientJson,
-  deleteJson,
-  passkeyManagementTokenKey,
-  readJson
-} from './_blobStore.js'
 
 export const RES_CODE = {
   SUCCESS: 0,
@@ -14,17 +8,11 @@ export const RES_CODE = {
 
 export { createAuthStore }
 
-export function createStore(context) {
-  const authStore = createAuthStore(context)
-  if (authStore.mode !== 'blob') throw new Error('PostgreSQL mode requires a counter or auth store')
-  return authStore.rawBlobStore
-}
-
 function resolveAuthAdapter(storeOrAuth, env) {
   if (storeOrAuth && typeof storeOrAuth.getState === 'function') {
     return storeOrAuth
   }
-  return createAuthStore({ env }, storeOrAuth)
+  return createAuthStore({ env })
 }
 
 export function getCorsHeaders(request) {
@@ -104,23 +92,11 @@ export async function getEffectiveToken(storeOrAuth, env) {
   return env.ADMIN_TOKEN || state.token || null
 }
 
-export async function loadManagementToken(store, tokenId) {
-  if (store && typeof store.peekEphemeral === 'function') {
-    return store.peekEphemeral('passkey_management', tokenId)
-  }
-  const key = passkeyManagementTokenKey(tokenId)
-  const value = await readJson(store, key)
-  if (!value) return null
-  if (value.expiresAt && value.expiresAt <= Date.now()) {
-    await deleteJson(store, key)
-    return null
-  }
-  return value
+export async function loadManagementToken(authStore, tokenId) {
+  return authStore.peekEphemeral('passkey_management', tokenId)
 }
 
-export async function consumeManagementToken(storeOrAuth, tokenId) {
-  const value = storeOrAuth && typeof storeOrAuth.consumeEphemeral === 'function'
-    ? await storeOrAuth.consumeEphemeral('passkey_management', tokenId)
-    : await consumeTransientJson(storeOrAuth, passkeyManagementTokenKey(tokenId))
+export async function consumeManagementToken(authStore, tokenId) {
+  const value = await authStore.consumeEphemeral('passkey_management', tokenId)
   return value?.verificationVersion === 1 ? value : null
 }
