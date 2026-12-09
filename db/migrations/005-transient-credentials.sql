@@ -5,7 +5,6 @@ DECLARE
   stamp bigint;
   expired_before bigint;
   page_size integer;
-  cfg public.open_kounter_system_config%ROWTYPE;
   result jsonb;
 BEGIN
   IF op = 'ephemeral_put' THEN
@@ -71,61 +70,6 @@ BEGIN
           AND NOT EXISTS (SELECT 1 FROM removed r WHERE r.token_id = t.token_id)
       )
     ) INTO result;
-    RETURN result;
-  END IF;
-
-  IF op = 'import_legacy' THEN
-    stamp := public.open_kounter_uint_v1(payload->'now');
-    INSERT INTO public.open_kounter_system_config (singleton) VALUES (true) ON CONFLICT DO NOTHING;
-    SELECT * INTO cfg FROM public.open_kounter_system_config WHERE singleton FOR UPDATE;
-    IF coalesce((payload->>'requireUninitialized')::boolean, false)
-       AND (cfg.admin_token IS NOT NULL OR coalesce((payload->>'hasEnvAdminToken')::boolean, false)) THEN
-      RAISE EXCEPTION 'Already initialized';
-    END IF;
-    PERFORM public.open_kounter_counters_v1('replace', jsonb_build_object(
-      'records', coalesce(payload->'records', '[]'::jsonb),
-      'daily', coalesce(payload->'daily', '{}'::jsonb),
-      'onlyIfEmpty', coalesce((payload->>'requireUninitialized')::boolean, false)
-    ));
-    UPDATE public.open_kounter_system_config SET
-      admin_token = coalesce(nullif(payload->>'token', ''), cfg.admin_token),
-      allowed_domains = CASE WHEN jsonb_typeof(payload->'allowedDomains') = 'array' THEN payload->'allowedDomains' ELSE '[]'::jsonb END,
-      initialized_at = CASE WHEN cfg.initialized_at > 0 THEN cfg.initialized_at ELSE stamp END,
-      updated_at = stamp
-    WHERE singleton;
-
-    result := jsonb_build_object(
-      'deletedUsers', (SELECT count(*) FROM public.open_kounter_passkey_users),
-      'deletedCredentials', (SELECT count(*) FROM public.open_kounter_passkey_credentials),
-      'deletedChallenges', (SELECT count(*) FROM public.open_kounter_ephemeral_tokens WHERE kind = 'passkey_challenge' AND consumed_at IS NULL),
-      'deletedManagementTokens', (SELECT count(*) FROM public.open_kounter_ephemeral_tokens WHERE kind = 'passkey_management' AND consumed_at IS NULL)
-    );
-    DELETE FROM public.open_kounter_passkey_credentials;
-    DELETE FROM public.open_kounter_passkey_users;
-    DELETE FROM public.open_kounter_ephemeral_tokens
-    WHERE kind IN ('passkey_challenge', 'passkey_management') AND consumed_at IS NULL;
-
-    INSERT INTO public.open_kounter_passkey_users (user_id, username, created_at, updated_at)
-    SELECT u->>'userId', u->>'username', public.open_kounter_uint_v1(u->'createdAt'), public.open_kounter_uint_v1(u->'updatedAt')
-    FROM jsonb_array_elements(coalesce(payload->'users', '[]'::jsonb)) u;
-
-    INSERT INTO public.open_kounter_passkey_credentials (
-      credential_id, user_id, webauthn_user_id, label, public_key, public_key_format,
-      counter, transports, device_type, backed_up, created_at, last_used_at
-    )
-    SELECT c->>'id', c->>'userId', c->>'webAuthnUserID', coalesce(c->>'label', ''), c->>'publicKey',
-      coalesce(nullif(c->>'publicKeyFormat', ''), 'legacy'), public.open_kounter_uint_v1(c->'counter'),
-      coalesce(c->'transports', '[]'::jsonb), coalesce(nullif(c->>'deviceType', ''), 'singleDevice'),
-      coalesce((c->>'backedUp')::boolean, false), public.open_kounter_uint_v1(c->'createdAt'),
-      CASE WHEN c->'lastUsedAt' IS NULL OR c->'lastUsedAt' = 'null'::jsonb THEN NULL ELSE public.open_kounter_uint_v1(c->'lastUsedAt') END
-    FROM jsonb_array_elements(coalesce(payload->'credentials', '[]'::jsonb)) c;
-
-    INSERT INTO public.open_kounter_ephemeral_tokens (kind, token_id, payload, created_at, expires_at, consumed_at)
-    SELECT e->>'kind', e->>'id', e->'data', public.open_kounter_uint_v1(e->'createdAt'),
-      public.open_kounter_uint_v1(e->'expiresAt'), NULL
-    FROM jsonb_array_elements(coalesce(payload->'ephemeral', '[]'::jsonb)) e
-    ON CONFLICT (kind, token_id) DO NOTHING;
-
     RETURN result;
   END IF;
 

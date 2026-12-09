@@ -19,12 +19,7 @@ BEGIN
       'allowedDomains', coalesce(cfg.allowed_domains, '[]'::jsonb),
       'initializedAt', coalesce(cfg.initialized_at, 0),
       'updatedAt', coalesce(cfg.updated_at, 0),
-      'version', coalesce(cfg.version, '2.0'),
-      'oidcIdentities', coalesce((
-        SELECT jsonb_agg(jsonb_build_object('issuer', issuer, 'sub', sub, 'email', email, 'name', name, 'boundAt', bound_at)
-          ORDER BY bound_at DESC, issuer ASC, sub ASC)
-        FROM public.open_kounter_oidc_identities
-      ), '[]'::jsonb),
+      'version', coalesce(cfg.version, '3.0'),
       'passkeyCount', (SELECT count(*) FROM public.open_kounter_passkey_credentials)
     );
   END IF;
@@ -117,38 +112,6 @@ BEGIN
     IF jsonb_typeof(payload->'allowedDomains') IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'Invalid allowedDomains'; END IF;
     UPDATE public.open_kounter_system_config SET allowed_domains = payload->'allowedDomains', updated_at = stamp WHERE singleton;
     RETURN payload->'allowedDomains';
-  END IF;
-
-  IF op = 'bind_oidc' THEN
-    stamp := public.open_kounter_uint_v1(payload->'now');
-    IF jsonb_typeof(payload->'issuer') IS DISTINCT FROM 'string' OR payload->>'issuer' = ''
-       OR jsonb_typeof(payload->'sub') IS DISTINCT FROM 'string' OR payload->>'sub' = '' THEN
-      RAISE EXCEPTION 'Invalid OIDC identity';
-    END IF;
-    INSERT INTO public.open_kounter_oidc_identities (issuer, sub, email, name, bound_at)
-    VALUES (payload->>'issuer', payload->>'sub', coalesce(payload->>'email', ''), coalesce(payload->>'name', ''), stamp)
-    ON CONFLICT (issuer, sub) DO UPDATE SET email = EXCLUDED.email, name = EXCLUDED.name, bound_at = EXCLUDED.bound_at;
-    INSERT INTO public.open_kounter_system_config (singleton, updated_at) VALUES (true, stamp)
-    ON CONFLICT (singleton) DO UPDATE SET updated_at = EXCLUDED.updated_at;
-    RETURN jsonb_build_object('issuer', payload->>'issuer', 'sub', payload->>'sub',
-      'email', coalesce(payload->>'email', ''), 'name', coalesce(payload->>'name', ''), 'boundAt', stamp);
-  END IF;
-
-  IF op = 'unbind_oidc' THEN
-    stamp := public.open_kounter_uint_v1(payload->'now');
-    IF payload ? 'issuer' AND payload->'issuer' IS DISTINCT FROM 'null'::jsonb THEN
-      IF jsonb_typeof(payload->'issuer') IS DISTINCT FROM 'string' OR payload->>'issuer' = ''
-         OR jsonb_typeof(payload->'sub') IS DISTINCT FROM 'string' OR payload->>'sub' = '' THEN
-        RAISE EXCEPTION 'Invalid OIDC identity filter';
-      END IF;
-      DELETE FROM public.open_kounter_oidc_identities WHERE issuer = payload->>'issuer' AND sub = payload->>'sub';
-    ELSE
-      DELETE FROM public.open_kounter_oidc_identities;
-    END IF;
-    GET DIAGNOSTICS affected = ROW_COUNT;
-    INSERT INTO public.open_kounter_system_config (singleton, updated_at) VALUES (true, stamp)
-    ON CONFLICT (singleton) DO UPDATE SET updated_at = EXCLUDED.updated_at;
-    RETURN to_jsonb(affected);
   END IF;
 
   IF op IN ('passkey_register', 'passkey_commit_counter', 'passkey_rename', 'passkey_delete') THEN

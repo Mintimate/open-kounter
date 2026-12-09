@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url'
 
 import { babelParse } from '@vue/compiler-sfc'
 
-import { storageMode } from '../cloud-functions/api/_postgresRpc.js'
 import { createScheduledCleanupToken } from '../cloud-functions/api/_scheduledCleanupAuth.js'
 import { MIGRATION_NAME, readAppliedPostgresMigrations } from './postgres-migration-history.mjs'
 
@@ -68,21 +67,15 @@ function topLevelSql(sql) {
   return visible + sql.slice(previous)
 }
 
-function postgresUploadFiles(root, integrations, mode, appliedMigrations) {
+function postgresUploadFiles(root, integrations, appliedMigrations) {
   const files = new Map()
   if (integrations !== undefined) fields(integrations, new Set(['postgres']), 'integrations')
   if (integrations?.postgres === undefined) {
-    if (mode === 'postgresql') throw new Error('PostgreSQL storage requires integrations.postgres.migrations')
-    return files
+    throw new Error('PostgreSQL storage requires integrations.postgres.migrations')
   }
   fields(integrations.postgres, new Set(['migrations']), 'integrations.postgres')
   if (integrations.postgres.migrations !== POSTGRES_UPLOAD) {
     throw new Error('Invalid integrations.postgres.migrations path')
-  }
-  if (mode === 'blob') {
-    // The CLI archives files, so retain the declared directory without scheduling SQL.
-    files.set(BLOB_MARKER, 'Blob storage selected.\n')
-    return files
   }
   const source = path.join(root, 'db', 'migrations')
   for (const directory of [path.dirname(source), source]) {
@@ -266,8 +259,7 @@ export function buildMakersManifest({ cwd = process.cwd(), env = process.env, lo
   }
   if (config.outputDirectory !== 'dist') throw new Error('This manifest builder requires outputDirectory: dist')
   if (config.framework !== undefined && config.framework !== 'vite') throw new Error('This manifest builder supports the Vite project only')
-  const mode = storageMode(env)
-  const uploadFiles = postgresUploadFiles(root, config.integrations, mode, appliedMigrations)
+  const uploadFiles = postgresUploadFiles(root, config.integrations, appliedMigrations)
   const migrationCount = [...uploadFiles.keys()].filter(name => name.endsWith('.sql')).length
   if (!existsSync(path.join(root, 'dist', 'index.html'))) throw new Error('Build dist/index.html before generating the Makers manifest')
   if (lstatSync(path.join(root, 'dist')).isSymbolicLink()) throw new Error('dist must not be a symlink')
@@ -299,7 +291,7 @@ export function buildMakersManifest({ cwd = process.cwd(), env = process.env, lo
   stagePostgresUpload(root, uploadFiles)
   const manifestPath = path.join(privateDirectory, 'routes.json')
   writePrivateFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
-  log(`Makers storage: ${mode}. PostgreSQL migrations: ${migrationCount}.`)
+  log(`Makers storage: postgresql. PostgreSQL migrations: ${migrationCount}.`)
   if ((config.schedules?.length || 0) > 0 && schedules.length === 0) {
     log('OPEN_KOUNTER_CLEANUP_SECRET is not configured; native Challenge cleanup scheduling is disabled.')
   } else {

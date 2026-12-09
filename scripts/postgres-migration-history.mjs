@@ -1,5 +1,3 @@
-import { storageMode } from '../cloud-functions/api/_postgresRpc.js'
-
 const LEDGER = 'open_kounter_schema_migrations'
 const MAKERS_DATABASE_HOST = /^makers-[a-z0-9]+(?:-[a-z0-9]+)*\.(?:ap-guangzhou|ap-singapore)\.pg\.edgeone\.site$/
 export const MIGRATION_NAME = /^\d{3}-[a-z0-9]+(?:-[a-z0-9]+)*\.sql$/
@@ -72,7 +70,6 @@ async function readHistoryPage(url, key, fetchImpl, firstPage) {
 }
 
 export async function readAppliedPostgresMigrations(env, fetchImpl = fetch) {
-  if (storageMode(env) !== 'postgresql') return []
   const { MY_PG_URL: endpoint, MY_PG_SECRET_KEY: key } = env
   if (!endpoint && !key) return [] // Unbound, offline build for a new database.
   if (!endpoint || typeof key !== 'string' || !key || /\s/.test(key)) {

@@ -37,16 +37,7 @@ CREATE TABLE public.open_kounter_system_config (
   allowed_domains jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(allowed_domains) = 'array'),
   initialized_at bigint NOT NULL DEFAULT 0 CHECK (initialized_at BETWEEN 0 AND 9007199254740991),
   updated_at bigint NOT NULL DEFAULT 0 CHECK (updated_at BETWEEN 0 AND 9007199254740991),
-  version text NOT NULL DEFAULT '2.0' CHECK (version <> '')
-);
-
-CREATE TABLE public.open_kounter_oidc_identities (
-  issuer text COLLATE "C" NOT NULL CHECK (issuer <> ''),
-  sub text COLLATE "C" NOT NULL CHECK (sub <> ''),
-  email text NOT NULL DEFAULT '',
-  name text NOT NULL DEFAULT '',
-  bound_at bigint NOT NULL CHECK (bound_at BETWEEN 0 AND 9007199254740991),
-  PRIMARY KEY (issuer, sub)
+  version text NOT NULL DEFAULT '3.0' CHECK (version <> '')
 );
 
 CREATE TABLE public.open_kounter_passkey_users (
@@ -75,7 +66,7 @@ CREATE INDEX open_kounter_passkey_credentials_user_idx
   ON public.open_kounter_passkey_credentials (user_id, created_at, credential_id);
 
 CREATE TABLE public.open_kounter_ephemeral_tokens (
-  kind text COLLATE "C" NOT NULL CHECK (kind IN ('passkey_challenge', 'passkey_management', 'oidc_state', 'oidc_session')),
+  kind text COLLATE "C" NOT NULL CHECK (kind IN ('passkey_challenge', 'passkey_management')),
   token_id text COLLATE "C" NOT NULL CHECK (token_id <> '' AND char_length(token_id) <= 256),
   payload jsonb CHECK (payload IS NULL OR jsonb_typeof(payload) = 'object'),
   created_at bigint NOT NULL CHECK (created_at BETWEEN 0 AND 9007199254740991),
@@ -88,35 +79,25 @@ CREATE TABLE public.open_kounter_ephemeral_tokens (
 CREATE INDEX open_kounter_ephemeral_expires_idx
   ON public.open_kounter_ephemeral_tokens (kind, expires_at, token_id);
 
-CREATE TABLE public.open_kounter_migration (
-  singleton boolean PRIMARY KEY CHECK (singleton),
-  generation uuid NOT NULL
-);
-
 COMMENT ON TABLE public.open_kounter_counters IS 'Open Kounter counters v1';
 COMMENT ON TABLE public.open_kounter_daily IS 'Open Kounter counters v1';
 COMMENT ON TABLE public.open_kounter_system_config IS 'Open Kounter auth v1';
-COMMENT ON TABLE public.open_kounter_oidc_identities IS 'Open Kounter auth v1';
 COMMENT ON TABLE public.open_kounter_passkey_users IS 'Open Kounter auth v1';
 COMMENT ON TABLE public.open_kounter_passkey_credentials IS 'Open Kounter auth v1';
 COMMENT ON TABLE public.open_kounter_ephemeral_tokens IS 'Open Kounter auth v1';
-COMMENT ON TABLE public.open_kounter_migration IS 'Open Kounter migration v1';
 
 ALTER TABLE public.open_kounter_counters ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.open_kounter_daily ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.open_kounter_system_config ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.open_kounter_oidc_identities ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.open_kounter_passkey_users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.open_kounter_passkey_credentials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.open_kounter_ephemeral_tokens ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.open_kounter_migration ENABLE ROW LEVEL SECURITY;
 
 -- Applications access these tables only through the server's transaction RPCs.
 REVOKE ALL PRIVILEGES ON TABLE
   public.open_kounter_counters, public.open_kounter_daily, public.open_kounter_system_config,
-  public.open_kounter_oidc_identities, public.open_kounter_passkey_users,
-  public.open_kounter_passkey_credentials, public.open_kounter_ephemeral_tokens, public.open_kounter_migration
+  public.open_kounter_passkey_users, public.open_kounter_passkey_credentials,
+  public.open_kounter_ephemeral_tokens
   FROM PUBLIC, anon, authenticated, service_role;
 
 INSERT INTO public.open_kounter_system_config (singleton) VALUES (true);
-INSERT INTO public.open_kounter_migration (singleton, generation) VALUES (true, gen_random_uuid());

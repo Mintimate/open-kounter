@@ -2,16 +2,6 @@ export const PG_SCHEMA_NOT_INITIALIZED = 'PostgreSQL schema is not initialized'
 
 const MISSING_SCHEMA_CODES = new Set(['PGRST202', '42P01', '42883'])
 
-export function storageMode(env) {
-  const value = env?.OPEN_KOUNTER_STORAGE ?? ''
-  if (typeof value === 'string') {
-    const mode = value.trim().toLowerCase()
-    if (!mode || mode === 'blob') return 'blob'
-    if (mode === 'postgresql') return mode
-  }
-  throw new Error('Invalid OPEN_KOUNTER_STORAGE')
-}
-
 export function createPostgresRpc(env, functionName) {
   const secret = env?.MY_PG_SECRET_KEY
   if (!env?.MY_PG_URL || typeof secret !== 'string' || !secret.trim()) {
