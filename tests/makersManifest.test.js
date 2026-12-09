@@ -17,6 +17,7 @@ const nativeSchedule = {
 }
 const publicConfig = {
   buildCommand: 'npm run build:makers', outputDirectory: 'dist', nodeVersion: '22', framework: 'vite',
+  integrations: { postgres: { migrations: '.edgeone/postgres' } },
   schedules: [nativeSchedule]
 }
 const secret = () => randomBytes(32).toString('base64url')
@@ -27,7 +28,7 @@ function write(root, name, value) {
   writeFileSync(filename, value)
 }
 
-function fixture(t, { actualFunctions = false, config = publicConfig } = {}) {
+function fixture(t, { actualFunctions = false, config = publicConfig, seedMigration = true } = {}) {
   const cwd = mkdtempSync(path.join(os.tmpdir(), 'open-kounter-manifest-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   write(cwd, 'edgeone.json', `${JSON.stringify(config, null, 2)}\n`)
@@ -36,11 +37,11 @@ function fixture(t, { actualFunctions = false, config = publicConfig } = {}) {
   write(cwd, 'dist/assets/app.js', 'console.info("app")')
   if (actualFunctions) {
     cpSync(path.join(repository, 'cloud-functions'), path.join(cwd, 'cloud-functions'), { recursive: true })
-    cpSync(path.join(repository, 'edge-functions'), path.join(cwd, 'edge-functions'), { recursive: true })
+    cpSync(path.join(repository, 'db/migrations'), path.join(cwd, 'db/migrations'), { recursive: true })
   } else {
     write(cwd, 'cloud-functions/api/maintenance/challenges.js', 'export async function onRequest() {}')
     write(cwd, 'cloud-functions/api/auth.js', 'export async function onRequest() {}\nexport default { onRequest }')
-    write(cwd, 'edge-functions/legacy-api/migrate.js', 'export async function onRequest() {}')
+    if (seedMigration) write(cwd, 'db/migrations/001-fixture.sql', 'SELECT 1;')
   }
   const logs = []
   return {
@@ -63,10 +64,9 @@ test('all current function endpoints are registered; helper modules and static a
   const result = app.build({ OPEN_KOUNTER_CLEANUP_SECRET: secret() })
   const { routes, schedules } = app.manifest()
   const expectedCloud = [
-    '/api/auth', '/api/counter', '/api/init', '/api/passkey', '/api/oidc/login',
-    '/api/oidc/callback', '/api/oidc/status', '/api/maintenance/challenges', '/api/maintenance/storage'
+    '/api/auth', '/api/counter', '/api/init', '/api/passkey', '/api/maintenance/challenges'
   ]
-  assert.equal(result.routeCount, expectedCloud.length + 1)
+  assert.equal(result.routeCount, expectedCloud.length)
   assert.equal(result.scheduleCount, 1)
   assert.equal(schedules[0].path, '/api/maintenance/challenges')
   for (const endpoint of expectedCloud) {
@@ -75,13 +75,10 @@ test('all current function endpoints are registered; helper modules and static a
     assert.ok(matching[0].methods.includes('POST'))
     assert.ok(new RegExp(matching[0].src).test(`${endpoint}/`))
   }
-  const edge = routes.find(route => route['server-name'] === 'edge')
-  assert.ok(new RegExp(edge.src).test('/legacy-api/migrate'))
-  assert.ok(!new RegExp(edge.src).test('/legacy-api/migrate/extra'))
   assert.deepEqual(routes[0], { handle: 'filesystem' })
   assert.deepEqual(routes.at(-1), { src: '/.*', dest: '/index.html', 'server-name': 'file' })
   const functions = routes.filter(route => ['edge', 'api-node'].includes(route['server-name']))
-  for (const asset of ['/favicon.png', '/assets/app.js', '/api/_blobStore', '/api/_scheduledCleanupAuth']) {
+  for (const asset of ['/favicon.png', '/assets/app.js', '/api/_postgresRpc', '/api/_scheduledCleanupAuth']) {
     assert.equal(functions.some(route => new RegExp(route.src).test(asset)), false)
   }
   assert.ok(new RegExp(routes.at(-1).src).test('/some-client-page'))
@@ -105,7 +102,7 @@ test('only the scoped proof enters a private 0600 manifest; config, assets, and 
   }
   assert.equal(app.logs.join('\n').includes(proof), false)
   assert.equal(app.logs.join('\n').includes(cleanupSecret), false)
-  assert.deepEqual(readdirSync(path.join(app.cwd, '.edgeone')), ['routes.json'])
+  assert.deepEqual(readdirSync(path.join(app.cwd, '.edgeone')).sort(), ['postgres', 'routes.json'])
 })
 
 test('a missing or empty secret replaces stale schedules and rotating the secret changes only its proof', t => {
@@ -193,8 +190,8 @@ test('the private manifest directory cannot redirect writes into public assets',
   assert.equal(existsSync(path.join(app.cwd, 'dist/routes.json')), false)
 })
 
-const postgresConfig = { ...publicConfig, integrations: { postgres: { migrations: '.edgeone/postgres' } } }
-const postgresEnv = { OPEN_KOUNTER_STORAGE: 'postgresql' }
+const postgresConfig = publicConfig
+const postgresEnv = {}
 
 function migrationRecord(name, contents) {
   return { name, sha256: createHash('sha256').update(contents).digest('hex') }
@@ -210,32 +207,16 @@ function assertMigrationPackage(filename, contents) {
   assert.ok(receipt.includes(`'${row.name}'`) && receipt.includes(`'${row.sha256}'`))
 }
 
-test('Blob builds package only the directory marker and do not require valid PostgreSQL migrations', t => {
-  const app = fixture(t, { config: postgresConfig })
-  const upload = path.join(app.cwd, '.edgeone/postgres')
-  for (const setting of [undefined, '', '   ', 'blob', ' Blob ']) {
-    const env = setting === undefined ? {} : { OPEN_KOUNTER_STORAGE: setting }
-    const result = app.build(env)
-    assert.equal(result.migrationCount, 0)
-    assert.deepEqual(readdirSync(upload), ['blob.txt'])
-    assert.ok(statSync(path.join(upload, 'blob.txt')).isFile())
-    // The first build has no source directory. Later builds find invalid SQL if they try to read it.
-    write(app.cwd, 'db/migrations/invalid.sql', 'BEGIN;')
-  }
-  const assets = files(path.join(app.cwd, 'dist'))
-  assert.equal(assets.some(filename => filename.endsWith('.sql') || path.basename(filename) === 'blob.txt'), false)
-})
-
 test('each private migration preserves its source bytes and records their checksum', t => {
   const config = JSON.parse(readFileSync(path.join(repository, 'edgeone.json'), 'utf8'))
   assert.deepEqual(config.integrations, postgresConfig.integrations)
-  const app = fixture(t, { config })
+  const app = fixture(t, { config, seedMigration: false })
   const source = path.join(app.cwd, 'db/migrations')
   cpSync(path.join(repository, 'db/migrations'), source, { recursive: true })
   const result = app.build(postgresEnv)
   const upload = path.join(app.cwd, config.integrations.postgres.migrations)
   const names = readdirSync(source).sort()
-  assert.ok(names.length > 0)
+  assert.equal(names.length, 6)
   assert.equal(result.migrationCount, names.length)
   assert.deepEqual(readdirSync(upload).sort(), names)
   for (const name of names) {
@@ -247,16 +228,15 @@ test('each private migration preserves its source bytes and records their checks
 })
 
 test('rebuilds remove retired SQL and copy native DDL, function bodies and literals unmodified', t => {
-  const app = fixture(t, { config: postgresConfig })
+  const app = fixture(t, { config: postgresConfig, seedMigration: false })
   const source = path.join(app.cwd, 'db/migrations')
   const upload = path.join(app.cwd, '.edgeone/postgres')
   write(source, '001-first.sql', 'CREATE TABLE IF NOT EXISTS test (id bigint PRIMARY KEY);')
   app.build(postgresEnv)
   assert.deepEqual(readdirSync(upload), ['001-first.sql'])
-  assert.equal(app.build({ OPEN_KOUNTER_STORAGE: 'blob' }).migrationCount, 0)
-  assert.deepEqual(readdirSync(upload), ['blob.txt'])
   const sql = "/* outer /* COMMIT; */ comment */\r\nDO $proc$ BEGIN\n  PERFORM ';COPY t';\nEND; $proc$;\r\n"
   write(source, '002-second.sql', sql)
+  write(upload, 'blob.txt', 'from previous packager')
   write(upload, 'baseline-009.txt', 'from previous packager')
   rmSync(path.join(source, '001-first.sql'))
   app.build(postgresEnv)
@@ -265,18 +245,8 @@ test('rebuilds remove retired SQL and copy native DDL, function bodies and liter
   assert.equal(files(path.join(app.cwd, 'dist')).some(filename => filename.endsWith('.sql')), false)
 })
 
-test('an invalid storage mode fails before replacing the prior upload', t => {
-  const app = fixture(t, { config: postgresConfig })
-  write(app.cwd, 'db/migrations/001-example.sql', 'SELECT 1;')
-  app.build(postgresEnv)
-  write(app.cwd, 'db/migrations/001-example.sql', 'SELECT 2;')
-  assert.throws(() => app.build({ OPEN_KOUNTER_STORAGE: 'unknown' }), /OPEN_KOUNTER_STORAGE/)
-  assert.deepEqual(readdirSync(path.join(app.cwd, '.edgeone/postgres')), ['001-example.sql'])
-  assertMigrationPackage(path.join(app.cwd, '.edgeone/postgres/001-example.sql'), 'SELECT 1;')
-})
-
 test('only the pending suffix of the migration history is packaged', t => {
-  const app = fixture(t, { config: postgresConfig })
+  const app = fixture(t, { config: postgresConfig, seedMigration: false })
   const source = path.join(app.cwd, 'db/migrations')
   const upload = path.join(app.cwd, '.edgeone/postgres')
   const history = ['001-first.sql', '002-second.sql', '003-third.sql'].map((name, i) => {
@@ -308,7 +278,7 @@ test('only the pending suffix of the migration history is packaged', t => {
 })
 
 test('receipt generation requires an unambiguous migration sequence and safe SQL filenames', t => {
-  const app = fixture(t, { config: postgresConfig })
+  const app = fixture(t, { config: postgresConfig, seedMigration: false })
   const source = path.join(app.cwd, 'db/migrations')
   write(source, '001-first.sql', 'SELECT 1;')
   for (const name of ["002-can't.sql", '002-two words.sql', '001-other.sql']) {
@@ -347,7 +317,6 @@ test('the history reader issues a read-only request and accepts a complete resul
     assert.deepEqual(await read(Response.json({ code, message }, { status: 404 })), [])
   }
   const noFetch = () => assert.fail('unexpected network call')
-  assert.deepEqual(await readAppliedPostgresMigrations({ ...env, OPEN_KOUNTER_STORAGE: 'blob' }, noFetch), [])
   assert.deepEqual(await readAppliedPostgresMigrations(postgresEnv, noFetch), [])
   await assert.rejects(readAppliedPostgresMigrations({ ...postgresEnv, MY_PG_URL: env.MY_PG_URL }, noFetch))
 })
@@ -402,24 +371,17 @@ test('the history reader follows the last filename through short or uncounted pa
   }
 })
 
-test('PostgreSQL names are case insensitive and require a configured migration directory', t => {
-  const app = fixture(t, { config: postgresConfig })
-  write(app.cwd, 'db/migrations/001-example.sql', 'SELECT 1;')
-  for (const setting of ['PostgreSQL', ' POSTGRESQL ']) {
-    const result = app.build({ OPEN_KOUNTER_STORAGE: setting })
-    assert.equal(result.migrationCount, 1)
-    assert.deepEqual(readdirSync(path.join(app.cwd, '.edgeone/postgres')), ['001-example.sql'])
-  }
-  for (const config of [publicConfig, { ...publicConfig, integrations: {} }, { ...publicConfig, integrations: { postgres: {} } }]) {
+test('PostgreSQL builds require a configured migration directory', t => {
+  const { integrations: _ignored, ...withoutIntegrations } = publicConfig
+  for (const config of [withoutIntegrations, { ...withoutIntegrations, integrations: {} }, { ...withoutIntegrations, integrations: { postgres: {} } }]) {
     const missing = fixture(t, { config })
-    write(missing.cwd, 'db/migrations/001-example.sql', 'SELECT 1;')
     assert.throws(() => missing.build(postgresEnv), /migration/i)
     assert.equal(existsSync(path.join(missing.cwd, '.edgeone')), false)
   }
 })
 
 test('invalid SQL, unsupported top-level commands and paths fail before replacing the private copy', t => {
-  const app = fixture(t, { config: postgresConfig })
+  const app = fixture(t, { config: postgresConfig, seedMigration: false })
   const filename = 'db/migrations/001-example.sql'
   const valid = 'SELECT 1;'
   write(app.cwd, filename, valid)
@@ -450,10 +412,9 @@ test('migration inputs and private outputs cannot be redirected by symlinks', t 
     ['db/migrations', 'dist', 'dir'],
     ['db/migrations/alias.sql', 'dist/favicon.png', 'file'],
     ['.edgeone/postgres', 'dist', 'dir'],
-    ['.edgeone/postgres/001-example.sql', 'dist/favicon.png', 'file'],
-    ['.edgeone/postgres/blob.txt', 'dist/favicon.png', 'file', { OPEN_KOUNTER_STORAGE: 'blob' }]
+    ['.edgeone/postgres/001-example.sql', 'dist/favicon.png', 'file']
   ]) {
-    const app = fixture(t, { config: postgresConfig })
+    const app = fixture(t, { config: postgresConfig, seedMigration: false })
     if (!['db', 'db/migrations'].includes(link)) write(app.cwd, 'db/migrations/001-example.sql', 'SELECT 1;')
     const dest = path.join(app.cwd, link)
     mkdirSync(path.dirname(dest), { recursive: true })

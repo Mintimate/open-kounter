@@ -5,12 +5,10 @@ import { test } from 'node:test'
 import { createAuthStore } from '../cloud-functions/api/_authStore.js'
 import { createPostgresRpc, PG_SCHEMA_NOT_INITIALIZED } from '../cloud-functions/api/_postgresRpc.js'
 import { onRequest as auth } from '../cloud-functions/api/auth.js'
-import { onRequest as oidcStatus } from '../cloud-functions/api/oidc/status.js'
 import { onRequest as passkey } from '../cloud-functions/api/passkey.js'
 
 function pgEnv(extra = {}) {
   return {
-    OPEN_KOUNTER_STORAGE: 'postgresql',
     MY_PG_URL: 'https://db.example',
     MY_PG_SECRET_KEY: randomUUID(),
     ...extra
@@ -49,17 +47,13 @@ test('missing RPC function or uninitialized schema fails with actionable diagnos
   }
 })
 
-test('PostgreSQL relational auth store manages system config, multi-OIDC identities, multi-Passkey CRUD, and atomic ephemeral tokens', async t => {
+test('PostgreSQL relational auth store manages system config, multi-Passkey CRUD, and atomic ephemeral tokens', async t => {
   const state = {
     token: randomUUID(),
     allowedDomains: ['https://blog.example'],
     initializedAt: 100,
     updatedAt: 200,
-    version: '2.0',
-    oidcIdentities: [
-      { issuer: 'https://idp.example', sub: 'sub-1', email: 'alice@example.com', name: 'Alice', boundAt: 150 },
-      { issuer: 'https://idp.example', sub: 'sub-2', email: 'bob@example.com', name: 'Bob', boundAt: 180 }
-    ],
+    version: '3.0',
     passkeyCount: 2
   }
   const ephemeral = new Map()
@@ -74,18 +68,6 @@ test('PostgreSQL relational auth store manages system config, multi-OIDC identit
     if (op === 'set_allowed_domains') {
       state.allowedDomains = payload.allowedDomains
       return Response.json(payload.allowedDomains)
-    }
-    if (op === 'bind_oidc') {
-      const bound = { issuer: payload.issuer, sub: payload.sub, email: payload.email, name: payload.name, boundAt: payload.now }
-      state.oidcIdentities.unshift(bound)
-      return Response.json(bound)
-    }
-    if (op === 'unbind_oidc') {
-      const before = state.oidcIdentities.length
-      state.oidcIdentities = payload.issuer
-        ? state.oidcIdentities.filter((i) => !(i.issuer === payload.issuer && i.sub === payload.sub))
-        : []
-      return Response.json(before - state.oidcIdentities.length)
     }
     if (op === 'passkey_status') return Response.json({ enabled: true, count: 2 })
     if (op === 'passkey_list') {
@@ -123,74 +105,30 @@ test('PostgreSQL relational auth store manages system config, multi-OIDC identit
       return Response.json({ scanned: 12, deleted: 10, skipped: 2, failed: 0, hasMore: false })
     }
     throw new Error(`Unexpected op: ${op}`)
-  }, pgEnv({
-    OIDC_ISSUER: 'https://idp.example',
-    OIDC_CLIENT_ID: 'client-id',
-    OIDC_CLIENT_SECRET: 'client-secret',
-    OIDC_REDIRECT_URI: 'https://counter.example/api/oidc/callback'
-  }))
+  })
 
-  // 1. Storage info route returns postgresql mode and bound counts only when authenticated
-  const unauthInfo = await (await auth({
+  // 1. Auth status and token verification work without OIDC or storageMode fields
+  const statusRes = await (await auth({
     env,
     request: new Request('https://counter.example/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'get_storage_info' })
-    })
-  })).json()
-  assert.equal(unauthInfo.code, 1000)
-
-  const authedInfo = await (await auth({
-    env,
-    request: new Request('https://counter.example/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
-      body: JSON.stringify({ action: 'get_storage_info' })
-    })
-  })).json()
-  assert.equal(authedInfo.code, 0)
-  assert.equal(authedInfo.data.storageMode, 'postgresql')
-  assert.equal(authedInfo.data.oidcBoundCount, 2)
-  assert.equal(authedInfo.data.passkeyCount, 2)
-
-  // 2. OIDC status gates identity list behind authentication and supports targeted unbind
-  const publicOidc = await (await oidcStatus({
-    env,
-    request: new Request('https://counter.example/api/oidc/status', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'get_status' })
     })
   })).json()
-  assert.deepEqual(publicOidc.data, { configured: true, bound: true })
+  assert.deepEqual(statusRes, { code: 0, data: { hasAdminToken: false, initialized: true } })
 
-  const authedOidc = await (await oidcStatus({
+  const verifyRes = await (await auth({
     env,
-    request: new Request('https://counter.example/api/oidc/status', {
+    request: new Request('https://counter.example/api/auth', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
-      body: JSON.stringify({ action: 'get_status' })
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: state.token })
     })
   })).json()
-  assert.equal(authedOidc.data.identities.length, 2)
-  assert.equal(authedOidc.data.storageMode, 'postgresql')
-  assert.equal(authedOidc.data.currentIssuerHost, 'idp.example')
-  assert.match(authedOidc.data.identities[0].email, /\*\*\*@example\.com$/)
+  assert.deepEqual(verifyRes, { code: 0, data: { authorized: true, initialized: true, hasAdminToken: false } })
 
-  const unbindOne = await (await oidcStatus({
-    env,
-    request: new Request('https://counter.example/api/oidc/status', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
-      body: JSON.stringify({ action: 'unbind', issuer: 'https://idp.example', sub: 'sub-1' })
-    })
-  })).json()
-  assert.equal(unbindOne.code, 0)
-  assert.equal(unbindOne.data.unboundCount, 1)
-  assert.equal(state.oidcIdentities.length, 1)
-
-  // 3. Passkey list/rename/delete work over PostgreSQL RPC
+  // 2. Passkey list/rename/delete work over PostgreSQL RPC
   const listRes = await (await passkey({
     env,
     request: new Request('https://counter.example/api/passkey', {
@@ -203,12 +141,13 @@ test('PostgreSQL relational auth store manages system config, multi-OIDC identit
   assert.equal(listRes.data.length, 2)
   assert.equal(listRes.meta.rpId, 'counter.example')
 
-  // 4. Atomic one-time ephemeral consumption and cleanup
-  assert.equal(await store.putEphemeral('oidc_session', 'sess-1', { sub: 'sub-2' }, 60_000), true)
-  assert.equal(await store.putEphemeral('oidc_session', 'sess-1', { sub: 'sub-2' }, 60_000), false)
-  const claims = await Promise.all(Array.from({ length: 5 }, () => store.consumeEphemeral('oidc_session', 'sess-1')))
+  // 3. Atomic one-time ephemeral consumption and cleanup (passkey kinds only)
+  await assert.rejects(() => store.putEphemeral('oidc_session', 'sess-1', {}, 60_000), /Invalid ephemeral token kind/)
+  assert.equal(await store.putEphemeral('passkey_management', 'grant-1', { userId: 'u1', verificationVersion: 1 }, 60_000), true)
+  assert.equal(await store.putEphemeral('passkey_management', 'grant-1', { userId: 'u1', verificationVersion: 1 }, 60_000), false)
+  const claims = await Promise.all(Array.from({ length: 5 }, () => store.consumeEphemeral('passkey_management', 'grant-1')))
   assert.equal(claims.filter(Boolean).length, 1)
-  assert.equal(await store.peekEphemeral('oidc_session', 'sess-1'), null)
+  assert.equal(await store.peekEphemeral('passkey_management', 'grant-1'), null)
 
   const cleanupResult = await store.cleanupExpiredChallenges()
   assert.deepEqual(cleanupResult, { scanned: 12, deleted: 10, skipped: 2, failed: 0, hasMore: false })
@@ -220,7 +159,7 @@ test('malformed PostgreSQL auth responses fail closed', async t => {
   const { store } = mockAuthRpc(t, () => Response.json(reply))
   for (const invalid of [
     [null, () => store.getState()],
-    [{ token: 123, allowedDomains: [], oidcIdentities: [] }, () => store.getState()],
+    [{ token: 123, allowedDomains: [] }, () => store.getState()],
     [{ status: 'unknown' }, () => store.initToken({ token: 'abc' })],
     [false, () => store.updateToken('abc')],
     [{ enabled: true, count: 0 }, () => store.getPasskeyStatus('admin')],

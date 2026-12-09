@@ -19,7 +19,6 @@ export async function createMigrationInstaller(t, pool) {
   await writeFile(path.join(cwd, 'edgeone.json'), JSON.stringify({ outputDirectory: 'dist', integrations: { postgres: { migrations } } }))
   const names = (await readdir(sqlDir)).filter(name => name.endsWith('.sql')).sort()
   const env = {
-    OPEN_KOUNTER_STORAGE: 'postgresql',
     MY_PG_URL: 'https://makers-1234abcd.ap-guangzhou.pg.edgeone.site/rest/v1',
     MY_PG_SECRET_KEY: randomUUID()
   }

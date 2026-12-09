@@ -4,11 +4,11 @@ import { test } from 'node:test'
 
 import { createCounterStore } from '../cloud-functions/api/_counterStore.js'
 import { createPostgresCounters } from '../cloud-functions/api/_postgresCounters.js'
-import { createPostgresRpc, storageMode } from '../cloud-functions/api/_postgresRpc.js'
+import { createPostgresRpc } from '../cloud-functions/api/_postgresRpc.js'
 import { onRequest as counter } from '../cloud-functions/api/counter.js'
 
 function environment() {
-  return { OPEN_KOUNTER_STORAGE: 'postgresql', MY_PG_URL: 'https://pg.example/project/rest/v1/', MY_PG_SECRET_KEY: randomUUID() }
+  return { MY_PG_URL: 'https://pg.example/project/rest/v1/', MY_PG_SECRET_KEY: randomUUID() }
 }
 const encode = target => Buffer.from(target, 'utf16le').toString('hex')
 
@@ -18,7 +18,7 @@ test('PostgreSQL counters send the RPC contract and preserve special targets, re
   const key = encode(target)
   const record = { key, time: 7, created_at: 0, updated_at: 9 }
   const daily = { '2026-12-08': { sitePv: 1, siteUv: 2, pageViews: 3 } }
-  const store = createCounterStore(null, env)
+  const store = createCounterStore(env)
   const calls = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, 'https://pg.example/project/rest/v1/rpc/open_kounter_counters_v1')
@@ -59,10 +59,7 @@ test('PostgreSQL counters send the RPC contract and preserve special targets, re
 
 test('RPC configuration and response errors fail without leaking keys, replaying writes or falling back', async t => {
   const env = environment()
-  assert.equal(storageMode({}), 'blob')
-  assert.equal(storageMode({ OPEN_KOUNTER_STORAGE: 'blob' }), 'blob')
-  assert.throws(() => createCounterStore(null, { OPEN_KOUNTER_STORAGE: 'postgre' }), /OPEN_KOUNTER_STORAGE/)
-  assert.throws(() => createCounterStore(null, { OPEN_KOUNTER_STORAGE: 'postgresql' }), /incomplete/)
+  assert.throws(() => createCounterStore({}), /incomplete/)
   for (const url of ['http://pg.example', 'https://username:password@pg.example', 'https://pg.example/?key=secret', ':::']) {
     assert.throws(() => createPostgresCounters({ ...env, MY_PG_URL: url }), /^Error: Invalid PostgreSQL URL$/)
   }

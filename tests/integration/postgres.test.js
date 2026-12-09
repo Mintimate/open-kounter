@@ -1,19 +1,16 @@
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
-import { PreconditionFailedError, Store } from '@edgeone/pages-blob'
 
-import { COUNTERS_DOC_KEY } from '../../cloud-functions/api/_blobStore.js'
 import { onRequest } from '../../cloud-functions/api/counter.js'
-import { testDocumentStorage } from './postgresDocuments.js'
 import { createMigrationInstaller } from './postgresMigrations.js'
 
 // Opt-in. PGHOST must name a local PostgreSQL installation with the three Makers roles.
 // NODE_PATH can point at a separate installation of the pg test driver.
-const rpcNames = ['open_kounter_auth_v1', 'open_kounter_counters_v1', 'open_kounter_migrate_v1']
+const rpcNames = ['open_kounter_auth_v1', 'open_kounter_counters_v1']
 const roles = ['anon', 'authenticated', 'service_role']
 const encodeTarget = target => Buffer.from(target, 'utf16le').toString('hex')
 
@@ -46,53 +43,6 @@ async function openTestDatabase(t) {
     await pool.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO ' + role)
   }
   return pool
-}
-
-function mockBlob(t) {
-  const data = new Map()
-  let activeStore = data
-  let enabled = false
-  let forbiddenCalls = 0
-  const original = process.env.PAGES_BLOB_DEPLOY_CREDENTIAL
-  process.env.PAGES_BLOB_DEPLOY_CREDENTIAL = randomUUID()
-  t.after(() => {
-    if (original === undefined) delete process.env.PAGES_BLOB_DEPLOY_CREDENTIAL
-    else process.env.PAGES_BLOB_DEPLOY_CREDENTIAL = original
-  })
-  const guard = () => {
-    if (enabled) return
-    forbiddenCalls++
-    throw new Error('PostgreSQL mode accessed Blob')
-  }
-  t.mock.method(Store.prototype, 'get', async (key, options) => {
-    guard()
-    if (!activeStore.has(key)) return null
-    if (options?.type === 'arrayBuffer') return new TextEncoder().encode(JSON.stringify(activeStore.get(key))).buffer
-    return structuredClone(activeStore.get(key))
-  })
-  t.mock.method(Store.prototype, 'setJSON', async (key, value, options) => {
-    guard()
-    if (options?.onlyIfNew && activeStore.has(key)) throw new PreconditionFailedError()
-    activeStore.set(key, structuredClone(value))
-  })
-  t.mock.method(Store.prototype, 'delete', async key => { guard(); activeStore.delete(key) })
-  t.mock.method(Store.prototype, 'list', async () => {
-    guard()
-    return { blobs: Array.from(activeStore, ([key, value]) => ({
-      key, etag: createHash('sha256').update(JSON.stringify(value)).digest('hex')
-    })) }
-  })
-  t.after(() => assert.equal(forbiddenCalls, 0, 'PostgreSQL actions accessed Blob'))
-  return { data, async sourceOnly(callback, selected = data) {
-    activeStore = selected
-    enabled = true
-    try {
-      return await callback()
-    } finally {
-      enabled = false
-      activeStore = data
-    }
-  } }
 }
 
 function mockPostgrest(t, pool, env) {
@@ -148,16 +98,14 @@ test('Open Kounter APIs backed by PostgreSQL', { skip: process.env.OPEN_KOUNTER_
   const migrations = await createMigrationInstaller(t, pool)
   assert.deepEqual(await migrations.install(), migrations.names)
   assert.deepEqual(await migrations.install(), [])
-  const blobEnv = { ADMIN_TOKEN: randomUUID() }
-  const env = { ...blobEnv, OPEN_KOUNTER_STORAGE: 'postgresql', MY_PG_URL: 'https://db.example', MY_PG_SECRET_KEY: randomUUID() }
-  const blob = mockBlob(t)
+  const env = { ADMIN_TOKEN: randomUUID(), MY_PG_URL: 'https://db.example', MY_PG_SECRET_KEY: randomUUID() }
   mockPostgrest(t, pool, env)
   const admin = { admin: true }
   const empty = () => ok(env, { action: 'import_all', data: { counters: {}, daily: {} } }, admin)
 
   await t.test('only the service role can call the public RPC and no API role can access its tables', async () => {
     const tables = (await pool.query("SELECT oid, relname, relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND starts_with(relname, 'open_kounter_')")).rows
-    assert.equal(tables.length, 9)
+    assert.equal(tables.length, 7)
     assert.ok(tables.every(table => table.relrowsecurity))
     for (const role of roles) {
       for (const table of tables) {
@@ -182,24 +130,20 @@ test('Open Kounter APIs backed by PostgreSQL', { skip: process.env.OPEN_KOUNTER_
     assert.equal((await ok(env, null, { get: '/seed' })).time, 12)
   })
 
-  await t.test('Blob export imports to PostgreSQL and round-trips every counter and daily bucket', async () => {
+  await t.test('import_all and export_all round-trip every counter, daily bucket, and domain allowlist', async () => {
     const odd = 'visit' + String.fromCharCode(0, 55296) + '🪶'
     const source = { counters: Object.fromEntries([['__proto__', 7], [odd, Number.MAX_SAFE_INTEGER], ['/a', 0]]),
       daily: { '2026-01-02': { sitePv: 8, siteUv: 5, pageViews: 6 } }, allowedDomains: ['https://site.example'] }
-    const snapshot = await blob.sourceOnly(async () => {
-      await ok(blobEnv, { action: 'import_all', data: source }, admin)
-      return ok(blobEnv, { action: 'export_all' }, admin)
-    })
-    const blobCounters = structuredClone(blob.data.get(COUNTERS_DOC_KEY))
-    await ok(env, { action: 'import_all', data: snapshot }, admin)
+    await ok(env, { action: 'import_all', data: source }, admin)
     const after = await ok(env, { action: 'export_all' }, admin)
-    assert.deepEqual(after.counters, snapshot.counters)
-    assert.deepEqual(after.daily, snapshot.daily)
-    assert.deepEqual(after.allowedDomains, snapshot.allowedDomains)
-    assert.deepEqual(blob.data.get(COUNTERS_DOC_KEY), blobCounters)
+    assert.equal(after.counters.__proto__.time, 7)
+    assert.equal(after.counters[odd].time, Number.MAX_SAFE_INTEGER)
+    assert.equal(after.counters['/a'].time, 0)
+    assert.deepEqual(after.daily, source.daily)
+    assert.deepEqual(after.allowedDomains, source.allowedDomains)
     const over = await api(env, { action: 'batch_inc', requests: [{ target: '/a' }, { target: odd }] })
     assert.equal(over.code, 1000)
-    assert.deepEqual((await ok(env, { action: 'export_all' }, admin)).counters, snapshot.counters)
+    assert.deepEqual((await ok(env, { action: 'export_all' }, admin)).counters, after.counters)
     const denied = await api(env, { action: 'inc', target: '/a' }, { origin: 'https://other.example' })
     assert.equal(denied.code, 1000)
     const allowed = await ok(env, { action: 'inc', target: '/a' }, { origin: 'https://site.example' })
@@ -283,29 +227,7 @@ test('Open Kounter APIs backed by PostgreSQL', { skip: process.env.OPEN_KOUNTER_
     })
     assert.ok(matches, 'Counter data differs from the source file')
     assert.ok(isDeepStrictEqual(data.daily, exported.daily), 'Daily buckets differ from the source file')
-    const restored = await blob.sourceOnly(async () => {
-      await ok(blobEnv, { action: 'import_all', data: exported }, admin)
-      return ok(blobEnv, { action: 'export_all' }, admin)
-    }, new Map())
-    assert.ok(isDeepStrictEqual(restored.counters, exported.counters), 'Restored counters differ from the export')
-    assert.ok(isDeepStrictEqual(restored.daily, data.daily), 'Restored daily buckets differ from the source')
     t.diagnostic('Verified ' + records.length + ' counters and ' + Object.keys(data.daily).length + ' daily buckets')
-  })
-
-  await testDocumentStorage(t, env, blob)
-
-  await t.test('reinstalling all migrations preserves populated v1 tables and the migration generation', async () => {
-    const exported = () => pool.query("SELECT public.open_kounter_migrate_v1('export', '{}'::jsonb) AS backup")
-    const before = (await exported()).rows[0].backup
-    assert.equal(before.plan.counterCount, 1)
-    assert.equal(before.plan.dailyCount, 1)
-    assert.equal(before.plan.oidcCount, 1)
-    assert.equal(before.snapshot.passkeyUsers.length, 1)
-    assert.equal(before.plan.passkeyCount, 1)
-    assert.equal(before.plan.ephemeralCount, 2)
-    assert.equal(before.plan.initialized, true)
-    assert.deepEqual(await migrations.install(), [])
-    assert.deepEqual((await exported()).rows[0].backup, before)
   })
 })
 

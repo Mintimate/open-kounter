@@ -4,14 +4,15 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import { compileScript, parse } from '@vue/compiler-sfc'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
+import { base64URLDecode, base64URLEncode } from '../src/utils/base64url.js'
 import { createPasskeyCeremony } from '../src/utils/passkeyCeremony.js'
 import { requestJson } from '../src/utils/requestJson.js'
 import { postgresSetupHint } from '../src/utils/postgresSetupHint.js'
 
 // Execute the actual SFC setup with controlled lifecycle and browser boundaries.
-function setupComponent(filename, { savedToken = '', search = '', nativeCredentials = {} } = {}) {
+function setupComponent(filename, { savedToken = '', search = '', nativeCredentials = {}, extraProps = {} } = {}) {
   const source = readFileSync(new URL(`../src/${filename}`, import.meta.url), 'utf8')
   const compiled = compileScript(parse(source).descriptor, { id: filename }).content
     .replace(/^import .*$/gm, '')
@@ -21,7 +22,7 @@ function setupComponent(filename, { savedToken = '', search = '', nativeCredenti
   const storage = new Map(savedToken ? [['open_kounter_token', savedToken]] : [])
   let timerId = 0
   const bindings = {
-    computed, ref, postgresSetupHint,
+    computed, ref, watch, base64URLDecode, base64URLEncode, postgresSetupHint,
     onMounted: fn => mounted.push(fn),
     onBeforeUnmount: fn => unmounted.push(fn),
     createPasskeyCeremony: options => createPasskeyCeremony({ ...options, pageTarget }),
@@ -47,7 +48,7 @@ function setupComponent(filename, { savedToken = '', search = '', nativeCredenti
     }
   }
   const component = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings))
-  const state = component.setup({ token: savedToken }, { expose() {}, emit: (...event) => emitted.push(event) })
+  const state = component.setup({ token: savedToken, ...extraProps }, { expose() {}, emit: (...event) => emitted.push(event) })
   return {
     state, storage, emitted, timers, timeouts, pageTarget,
     mount: () => Promise.all(mounted.map(fn => fn())),
@@ -56,9 +57,8 @@ function setupComponent(filename, { savedToken = '', search = '', nativeCredenti
   }
 }
 
-function statusResponse(url, auth = { initialized: true, oidcLoginEnabled: false }) {
+function statusResponse(url, auth = { initialized: true }) {
   if (url === '/api/auth') return Response.json({ code: 0, data: auth })
-  if (url === '/legacy-api/migrate') return Response.json({ code: 1000, message: 'OPEN_KOUNTER not bound' })
   return Response.json({ code: 0, data: { enabled: false, count: 0 } })
 }
 
@@ -73,7 +73,7 @@ test('failed initialization detection stays unknown and Token submission only au
   })
   const view = setupComponent('components/Login.vue')
   const mounted = view.mount()
-  assert.equal(requests.length, 3, 'all capability checks start concurrently')
+  assert.equal(requests.length, 2, 'all capability checks start concurrently')
   assert.equal(view.state.checkingStatus.value, true)
   assert.deepEqual([...view.timers.values()].map(timer => timer.delay), [600])
   view.finishPlaceholder()
@@ -86,7 +86,7 @@ test('failed initialization detection stays unknown and Token submission only au
   assert.equal(requests.at(-1).url, '/api/auth')
   assert.equal(requests.some(request => request.url === '/api/init'), false)
   assert.equal(view.emitted.length, 1)
-  assert.deepEqual(view.timeouts, [5000, 5000, 5000, 15000])
+  assert.deepEqual(view.timeouts, [5000, 5000, 15000])
   view.unmount()
 })
 
@@ -111,7 +111,7 @@ test('only explicit initialized:false permits initialization; missing fields rem
 })
 
 test('optional capability timeouts release the Token form and can be retried', async t => {
-  t.mock.method(globalThis, 'fetch', async url => url === '/legacy-api/migrate'
+  t.mock.method(globalThis, 'fetch', async url => url === '/api/passkey'
     ? new Promise(() => {}) : statusResponse(url))
   const view = setupComponent('components/Login.vue')
   const mounted = view.mount()
@@ -119,15 +119,14 @@ test('optional capability timeouts release the Token form and can be retried', a
   await mounted
   assert.equal(view.state.checkingStatus.value, false)
   assert.equal(view.state.isInitialized.value, true)
-  assert.equal(view.state.hasLegacyData.value, false)
-  assert.match(view.state.statusMessage.value, /部分登录方式/)
+  assert.equal(view.state.passkeyLoginEnabled.value, false)
+  assert.match(view.state.statusMessage.value, /Passkey/)
 
   t.mock.method(globalThis, 'fetch', async url => statusResponse(url))
   const retry = view.state.checkLoginStatus()
   view.finishPlaceholder()
   await retry
-  assert.equal(view.state.statusMessage.value, '', 'an unbound legacy KV is a normal disabled capability')
-  assert.equal(view.state.hasLegacyData.value, false)
+  assert.equal(view.state.statusMessage.value, '')
   view.unmount()
 })
 
@@ -240,17 +239,6 @@ test('late validation cannot undo a fresh login', async t => {
   assert.equal(view.storage.get('open_kounter_token'), freshToken)
   assert.equal(view.state.isLoggedIn.value, true)
   assert.equal(view.state.isLoading.value, false)
-  view.unmount()
-})
-
-test('OIDC exchange times out without replaying its one-use session', async t => {
-  const fetch = t.mock.method(globalThis, 'fetch', () => new Promise(() => {}))
-  const view = setupComponent('App.vue', { search: `?oidc_session=${randomUUID()}` })
-  await view.mount()
-  assert.equal(fetch.mock.callCount(), 1)
-  assert.equal(view.state.isLoading.value, false)
-  assert.equal(view.state.isLoggedIn.value, false)
-  assert.match(view.state.oidcMessage.value, /重新发起 OIDC 登录/)
   view.unmount()
 })
 
@@ -369,7 +357,10 @@ test('successful Login does not cancel the consumed challenge and blocks duplica
 })
 
 test('Passkey manager registration and management failures each clean up their own challenge', async t => {
-  for (const method of ['handleBindPasskey', 'executeUpdateToken']) {
+  for (const [component, method, extraProps] of [
+    ['components/dashboard/PasskeyManager.vue', 'handleBindPasskey', {}],
+    ['components/dashboard/AdminTokenManager.vue', 'executeUpdateToken', { hasPasskey: true }]
+  ]) {
     const challengeId = randomUUID()
     const actions = []
     t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -378,8 +369,8 @@ test('Passkey manager registration and management failures each clean up their o
       return Response.json(body.action === 'cancelChallenge' ? { code: 0 } : passkeyOptions(challengeId))
     })
     const cancelled = async () => { throw new DOMException('Cancelled', 'NotAllowedError') }
-    const view = setupComponent('components/dashboard/PasskeyManager.vue', {
-      savedToken: randomUUID(), nativeCredentials: { create: cancelled, get: cancelled }
+    const view = setupComponent(component, {
+      savedToken: randomUUID(), nativeCredentials: { create: cancelled, get: cancelled }, extraProps
     })
     await view.state[method]()
     assert.equal(actions.length, 2)
@@ -409,7 +400,10 @@ test('failed Passkey verification is not retried and releases its challenge', as
 })
 
 test('successful manager ceremonies do not cancel consumed challenges', async t => {
-  for (const method of ['handleBindPasskey', 'executeUpdateToken']) {
+  for (const [component, method, extraProps] of [
+    ['components/dashboard/PasskeyManager.vue', 'handleBindPasskey', {}],
+    ['components/dashboard/AdminTokenManager.vue', 'executeUpdateToken', { hasPasskey: true }]
+  ]) {
     const challengeId = randomUUID(), managementToken = randomUUID(), requestedToken = randomUUID()
     const actions = []
     t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -422,10 +416,12 @@ test('successful manager ceremonies do not cancel consumed challenges', async t 
       if (body.action === 'listCredentials') return Response.json({ code: 0, data: [{ id: randomUUID() }] })
       return Response.json({ code: 0 })
     })
-    const view = setupComponent('components/dashboard/PasskeyManager.vue', {
-      savedToken: randomUUID(), nativeCredentials: { create: async () => nativeCredential(), get: async () => nativeCredential() }
+    const view = setupComponent(component, {
+      savedToken: randomUUID(),
+      nativeCredentials: { create: async () => nativeCredential(), get: async () => nativeCredential() },
+      extraProps
     })
-    view.state.newToken.value = requestedToken
+    if (method === 'executeUpdateToken') view.state.newToken.value = requestedToken
     await view.state[method]()
     assert.match(view.state.message.value, /成功/)
     assert.equal(actions.some(action => action.action === 'cancelChallenge'), false)
@@ -459,51 +455,7 @@ test('Login shows database setup guidance only when storage reports a missing sc
   }
 })
 
-test('App tracks authenticated storageMode badge and clears it on logout', async t => {
-  const savedToken = randomUUID()
-  t.mock.method(globalThis, 'fetch', async () => Response.json({
-    code: 0,
-    data: { authorized: true, initialized: true, storageMode: 'postgresql' }
-  }))
-  const view = setupComponent('App.vue', { savedToken })
-  await view.mount()
-  assert.equal(view.state.isLoggedIn.value, true)
-  assert.equal(view.state.storageMode.value, 'postgresql')
-  assert.equal(view.state.storageBadgeLabel.value, 'PostgreSQL')
-  view.state.handleLogout()
-  assert.equal(view.state.storageMode.value, '')
-  assert.equal(view.state.storageBadgeLabel.value, '')
-  view.unmount()
-})
-
-test('StorageOverview loads authenticated storage diagnostics and emits storage-mode', async t => {
-  const savedToken = randomUUID()
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url, '/api/auth')
-    assert.equal(options.headers.Authorization, `Bearer ${savedToken}`)
-    assert.deepEqual(JSON.parse(options.body), { action: 'get_storage_info' })
-    return Response.json({
-      code: 0,
-      data: {
-        storageMode: 'postgresql',
-        hasAdminToken: false,
-        oidcConfigured: true,
-        oidcBoundCount: 2,
-        passkeyCount: 3,
-        allowedDomainCount: 1
-      }
-    })
-  })
-  const view = setupComponent('components/dashboard/StorageOverview.vue', { savedToken })
-  await view.mount()
-  assert.equal(view.state.isPostgres.value, true)
-  assert.equal(view.state.modeTitle.value, 'Makers PostgreSQL')
-  assert.equal(view.state.info.value.passkeyCount, 3)
-  assert.deepEqual(view.emitted, [['storage-mode', 'postgresql']])
-  view.unmount()
-})
-
-test('PasskeyManager renames and deletes individual multi-device credentials and emits change', async t => {
+test('PasskeyManager renames and deletes individual multi-device credentials and emits passkey-state', async t => {
   const savedToken = randomUUID()
   const credA = { id: 'Y3JlZC1h', label: 'MacBook', deviceType: 'multiDevice', backedUp: true, createdAt: 10 }
   const credB = { id: 'Y3JlZC1i', label: 'YubiKey', deviceType: 'singleDevice', backedUp: false, createdAt: 20 }
@@ -513,7 +465,6 @@ test('PasskeyManager renames and deletes individual multi-device credentials and
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const body = JSON.parse(options.body)
     calls.push({ url, action: body.action, auth: options.headers?.Authorization, data: body.data })
-    if (url === '/api/auth') return Response.json({ code: 0, data: { hasAdminToken: false } })
     if (body.action === 'listCredentials') {
       return Response.json({
         code: 0,
@@ -544,44 +495,42 @@ test('PasskeyManager renames and deletes individual multi-device credentials and
   view.state.confirmDeleteCredential(credB)
   await view.state.executeDeleteCredential()
   assert.equal(view.state.credentials.value.length, 1)
-  assert.deepEqual(view.emitted, [['change']])
+  assert.deepEqual(view.emitted.at(-1), ['passkey-state', true])
   assert.ok(calls.filter(c => ['listCredentials', 'renameCredential', 'deleteCredential'].includes(c.action))
     .every(c => c.auth === `Bearer ${savedToken}`))
   view.unmount()
 })
 
-test('OidcManager loads authenticated bound identities and supports targeted unbind', async t => {
+test('AdminTokenManager loads ADMIN_TOKEN policy and updates token via old token', async t => {
   const savedToken = randomUUID()
-  let boundIdentities = [
-    { issuer: 'https://idp.example', sub: 'sub-1', maskedSub: 'sub-***', email: 'al***@example.com', name: 'Alice', boundAt: 100, matchesCurrentIssuer: true },
-    { issuer: 'https://idp.example', sub: 'sub-2', maskedSub: 'sub-***', email: 'bo***@example.com', name: 'Bob', boundAt: 200, matchesCurrentIssuer: true }
-  ]
+  const nextToken = randomUUID()
+  const requests = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const body = JSON.parse(options.body)
-    assert.equal(options.headers.Authorization, `Bearer ${savedToken}`)
+    requests.push({ url, body })
     if (body.action === 'get_status') {
-      return Response.json({
-        code: 0,
-        data: {
-          configured: true,
-          bound: boundIdentities.length > 0,
-          currentIssuerHost: 'idp.example',
-          identities: boundIdentities
-        }
-      })
+      return Response.json({ code: 0, data: { hasAdminToken: true, initialized: true } })
     }
-    assert.equal(body.action, 'unbind')
-    boundIdentities = boundIdentities.filter(i => !(i.issuer === body.issuer && i.sub === body.sub))
-    return Response.json({ code: 0, data: { unboundCount: 1 } })
+    if (body.newToken) {
+      return Response.json({ code: 0, message: 'Token updated' })
+    }
+    return Response.json({ code: 0 })
   })
 
-  const view = setupComponent('components/dashboard/OidcManager.vue', { savedToken })
+  const view = setupComponent('components/dashboard/AdminTokenManager.vue', {
+    savedToken,
+    extraProps: { hasPasskey: false }
+  })
   await view.mount()
-  assert.equal(view.state.oidcConfigured.value, true)
-  assert.equal(view.state.identities.value.length, 2)
-  view.state.confirmUnbind(boundIdentities[0])
-  await view.state.executeUnbind()
-  assert.equal(view.state.identities.value.length, 1)
-  assert.deepEqual(view.emitted, [['change']])
+  assert.equal(view.state.hasAdminToken.value, true)
+  assert.equal(view.state.authMethod.value, 'token')
+
+  view.state.oldToken.value = savedToken
+  view.state.newToken.value = nextToken
+  view.state.openUpdateModal()
+  assert.equal(view.state.showUpdateModal.value, true)
+  await view.state.executeUpdateToken()
+  assert.equal(view.state.showUpdateModal.value, false)
+  assert.deepEqual(requests.at(-1), { url: '/api/auth', body: { newToken: nextToken, token: savedToken } })
   view.unmount()
 })
