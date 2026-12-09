@@ -264,7 +264,13 @@ test('DataBackup CSV builder escapes spreadsheet formulas, quotes, and adds UTF-
     .replace(/^import .*$/gm, '')
     .replace('export default', 'return')
 
-  const component = new Function('ref', 'ConfirmModal', compiled)(ref, {})
+  const unmounted = []
+  const component = new Function('ref', 'onBeforeUnmount', 'ConfirmModal', 'requestJson', compiled)(
+    ref,
+    (fn) => unmounted.push(fn),
+    {},
+    async () => ({ code: 0 })
+  )
   const state = component.setup({ token: randomUUID() }, { expose() {}, emit() {} })
 
   const csv = state.buildCountersCsv({

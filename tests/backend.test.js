@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, mock, test } from 'node:test'
 
 import { PreconditionFailedError, Store } from '@edgeone/pages-blob'
-import { isoCBOR } from '@simplewebauthn/server/helpers'
+import { assertionResponse, fixture, origin, registrationResponse } from './fixtures/passkey.js'
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose'
 
 import * as blob from '../cloud-functions/api/_blobStore.js'
@@ -17,8 +17,6 @@ import { onRequest as oidcLogin } from '../cloud-functions/api/oidc/login.js'
 import { onRequest as oidcCallback } from '../cloud-functions/api/oidc/callback.js'
 import { onRequest as passkey } from '../cloud-functions/api/passkey.js'
 
-const origin = 'https://review.example'
-const rpID = 'review.example'
 const originalCredential = process.env.PAGES_BLOB_DEPLOY_CREDENTIAL
 let records, reads, writes, deletes, env
 beforeEach(() => {
@@ -56,37 +54,6 @@ async function call(handler, body, headers = {}) {
   return response.json()
 }
 const adminHeaders = () => ({ Authorization: `Bearer ${env.ADMIN_TOKEN}` })
-const hash = (value) => createHash('sha256').update(value).digest()
-function fixture() {
-  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
-  const jwk = publicKey.export({ format: 'jwk' })
-  const publicKeyBytes = isoCBOR.encode(new Map([
-    [1, 2], [3, -7], [-1, 1], [-2, new Uint8Array(Buffer.from(jwk.x, 'base64url'))], [-3, new Uint8Array(Buffer.from(jwk.y, 'base64url'))]
-  ]))
-  const id = randomBytes(32).toString('base64url')
-  const userId = hash('open-kounter-passkey:admin').toString('base64url')
-  return { id, userId, privateKey, publicKeyBytes }
-}
-function registrationResponse(f, challenge, { flags = 0x45, requestOrigin = origin, rp = rpID } = {}) {
-  const id = Buffer.from(f.id, 'base64url')
-  const length = Buffer.alloc(2); length.writeUInt16BE(id.length)
-  const authData = Buffer.concat([hash(rp), Buffer.from([flags]), Buffer.alloc(4), Buffer.alloc(16), length, id, f.publicKeyBytes])
-  const attestation = isoCBOR.encode(new Map([['fmt', 'none'], ['attStmt', new Map()], ['authData', new Uint8Array(authData)]]))
-  return { id: f.id, rawId: f.id, type: 'public-key', response: {
-    clientDataJSON: Buffer.from(JSON.stringify({ type: 'webauthn.create', challenge, origin: requestOrigin })).toString('base64url'),
-    attestationObject: Buffer.from(attestation).toString('base64url'), transports: ['internal']
-  } }
-}
-function assertionResponse(f, challenge, { flags = 0x05, requestOrigin = origin, rp = rpID, count = 1 } = {}) {
-  const counterBytes = Buffer.alloc(4); counterBytes.writeUInt32BE(count)
-  const authenticatorData = Buffer.concat([hash(rp), Buffer.from([flags]), counterBytes])
-  const clientDataJSON = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin: requestOrigin }))
-  const signature = sign('sha256', Buffer.concat([authenticatorData, hash(clientDataJSON)]), f.privateKey)
-  return { id: f.id, rawId: f.id, type: 'public-key', response: {
-    clientDataJSON: clientDataJSON.toString('base64url'), authenticatorData: authenticatorData.toString('base64url'),
-    signature: signature.toString('base64url'), userHandle: f.userId
-  } }
-}
 function seedCredential(f, legacy = false) {
   records.set(blob.passkeyUserKey(f.userId), { id: f.userId, username: 'admin', token: randomUUID(), credentialIds: [f.id] })
   records.set(blob.passkeyCredentialKey(f.id), {
@@ -100,6 +67,18 @@ async function authenticationOptions(purpose = 'authentication') {
   assert.equal(result.code, 0)
   return result.data
 }
+
+test('administration uses the environment token when set and the stored token otherwise', async () => {
+  const storedToken = randomUUID()
+  records.set(blob.SYSTEM_STATE_KEY, { token: storedToken })
+  const list = token => call(passkey, { action: 'listCredentials', data: { username: 'admin' } },
+    { Authorization: `Bearer ${token}` })
+
+  assert.equal((await list(storedToken)).code, 1000)
+  assert.equal((await list(env.ADMIN_TOKEN)).code, 0)
+  delete env.ADMIN_TOKEN
+  assert.equal((await list(storedToken)).code, 0)
+})
 
 test('Passkey registration validates attestation and stores a real COSE key', async () => {
   const f = fixture()
@@ -239,6 +218,60 @@ test('list and summary share one counter read and keep top-k ordering', async ()
   const expected = Object.values(items).sort((a, b) => b.time - a.time || a.target.localeCompare(b.target)).slice(0, 8).map((item) => item.target)
   assert.deepEqual(result.data.summary.topPages.map((item) => item.target), expected)
   assert.deepEqual(result.data.summary.recentlyActive.map((item) => item.target), Array.from({ length: 8 }, (_, i) => `page-${39 - i}`))
+})
+
+test('counter administration authenticates before it needs a PostgreSQL binding', async () => {
+  env = { OPEN_KOUNTER_STORAGE: 'postgresql' }
+  for (const action of ['get_config', 'set_config', 'list', 'import_all']) {
+    const denied = await call(counter, { action })
+    assert.equal(denied.code, 1000)
+    assert.equal(denied.message, 'Unauthorized')
+  }
+  assert.equal(globalThis.fetch.mock.callCount(), 0)
+})
+
+test('first PostgreSQL legacy import sends an atomic single-transaction RPC with onlyIfEmpty guard', async () => {
+  env = { OPEN_KOUNTER_STORAGE: 'postgresql', MY_PG_URL: 'https://db.example', MY_PG_SECRET_KEY: randomUUID() }
+  const token = randomUUID()
+  const bundle = {
+    counters: { imported: 4 },
+    system: { token, allowedDomains: ['https://site.example'] },
+    passkey: {
+      users: { u1: { id: 'u1', username: 'admin', token: 'legacy-plaintext-token' } },
+      credentials: { c1: { id: 'c1', userId: 'u1', publicKey: 'legacy-attestation' } }
+    }
+  }
+  let captured
+  mock.method(globalThis, 'fetch', async (url, request) => {
+    assert.equal(url, 'https://db.example/rest/v1/rpc/open_kounter_auth_v1')
+    captured = JSON.parse(request.body)
+    return new Response(JSON.stringify({ code: 'P0001', message: 'PostgreSQL counter storage is not empty' }), { status: 400 })
+  })
+  await assert.rejects(importLegacyBundle(null, env, bundle, { requireUninitialized: true }), /PostgreSQL request failed \(HTTP 400\)/)
+  assert.equal(captured.op, 'import_legacy')
+  assert.equal(captured.payload.requireUninitialized, true)
+  assert.equal(captured.payload.token, token)
+  assert.equal(captured.payload.credentials[0].publicKeyFormat, 'legacy')
+  assert.equal(JSON.stringify(captured.payload.users).includes('legacy-plaintext-token'), false)
+  assert.equal(records.size, 0, 'PostgreSQL legacy import never writes to Blob')
+})
+
+test('PostgreSQL legacy import returns deleted and imported counts from one atomic RPC transaction', async () => {
+  env = { OPEN_KOUNTER_STORAGE: 'postgresql', MY_PG_URL: 'https://db.example', MY_PG_SECRET_KEY: randomUUID() }
+  const token = randomUUID()
+  const rpc = mock.method(globalThis, 'fetch', async (url, request) => {
+    const { op, payload } = JSON.parse(request.body)
+    assert.equal(url, 'https://db.example/rest/v1/rpc/open_kounter_auth_v1')
+    assert.equal(op, 'import_legacy')
+    assert.equal(payload.requireUninitialized, true)
+    return Response.json({ deletedUsers: 1, deletedCredentials: 2, deletedChallenges: 0, deletedManagementTokens: 1 })
+  })
+  const result = await importLegacyBundle(null, env, { counters: { page: 7 }, system: { token } }, { requireUninitialized: true })
+  assert.equal(rpc.mock.callCount(), 1)
+  assert.equal(result.migrated, true)
+  assert.equal(result.importedCounters, 1)
+  assert.equal(result.deletedCredentials, 2)
+  assert.equal(records.size, 0)
 })
 
 test('legacy migration never clears unrelated OIDC/system documents', async () => {
@@ -809,19 +842,49 @@ test('parallel authentication never regresses a credential signature counter', a
   assert.equal(records.get(blob.passkeyCredentialKey(f.id)).counter, 2)
 })
 
-test('concurrent registrations preserve the existing single-credential replacement policy', async () => {
+test('concurrent registrations preserve all registered multi-device credentials, enforce auth on list/rename/delete, and store no plaintext admin token', async () => {
   const fixtures = [fixture(), fixture()]
-  const options = await Promise.all(fixtures.map(() => call(passkey, {
-    action: 'generateRegistrationOptions', data: { username: 'admin', token: env.ADMIN_TOKEN }
+  const options = await Promise.all(fixtures.map((_, idx) => call(passkey, {
+    action: 'generateRegistrationOptions',
+    data: { username: 'admin', label: `Device ${idx + 1}`, token: env.ADMIN_TOKEN }
   })))
+  for (const [key, value] of records.entries()) {
+    if (key.startsWith('passkey/')) {
+      assert.equal(JSON.stringify(value).includes(env.ADMIN_TOKEN), false, `${key} must not contain plaintext ADMIN_TOKEN`)
+    }
+  }
   const results = await Promise.all(fixtures.map((f, index) => call(passkey, { action: 'verifyRegistration', data: {
     challengeId: options[index].data.challengeId,
     response: registrationResponse(f, options[index].data.options.challenge)
   } })))
   assert.ok(results.every(result => result.code === 0))
   const user = records.get(blob.passkeyUserKey(fixtures[0].userId))
-  assert.equal(user.credentialIds.length, 1)
-  const remaining = fixtures.filter(f => records.has(blob.passkeyCredentialKey(f.id)))
-  assert.equal(remaining.length, 1)
-  assert.equal(user.credentialIds[0], remaining[0].id)
+  assert.equal(Object.hasOwn(user, 'token'), false)
+  assert.equal(user.credentialIds.length, 2)
+
+  // Unauthenticated get_status returns boolean/count only; listCredentials requires admin auth
+  const publicStatus = await call(passkey, { action: 'get_status', data: { username: 'admin' } })
+  assert.deepEqual(publicStatus.data, { enabled: true, count: 2 })
+  const unauthList = await call(passkey, { action: 'listCredentials', data: { username: 'admin' } })
+  assert.equal(unauthList.code, 1000)
+
+  const authedList = await call(passkey, { action: 'listCredentials', data: { username: 'admin' } }, adminHeaders())
+  assert.equal(authedList.code, 0)
+  assert.equal(authedList.data.length, 2)
+  assert.ok(authedList.meta.rpId && authedList.meta.userId)
+
+  // Rename and delete individual credential
+  const renamed = await call(passkey, {
+    action: 'renameCredential',
+    data: { username: 'admin', credentialId: fixtures[0].id, label: 'MacBook Pro Touch ID' }
+  }, adminHeaders())
+  assert.equal(renamed.code, 0)
+  assert.equal(records.get(blob.passkeyCredentialKey(fixtures[0].id)).label, 'MacBook Pro Touch ID')
+
+  const deleted = await call(passkey, {
+    action: 'deleteCredential',
+    data: { username: 'admin', credentialId: fixtures[0].id }
+  }, adminHeaders())
+  assert.equal(deleted.code, 0)
+  assert.deepEqual(records.get(blob.passkeyUserKey(fixtures[0].userId)).credentialIds, [fixtures[1].id])
 })
