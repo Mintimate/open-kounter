@@ -52,15 +52,29 @@ export async function onRequest({ request, env }) {
     let authStore
     if (request.headers.has('Authorization')) {
       authStore = createAuthStore({ env })
-      await requireAuth(request, authStore, env)
+      const { state } = await requireAuth(request, authStore, env)
+      authorized = true
+      let action = null
+      try {
+        const body = await request.json()
+        action = body?.action ?? null
+      } catch {
+        // Empty or non-JSON body defaults to triggering manual cleanup.
+      }
+      if (action === 'status') {
+        return successResponse(request, {
+          lastCleanup: state.lastChallengeCleanup ?? null,
+          scheduledEnabled: typeof env.OPEN_KOUNTER_CLEANUP_SECRET === 'string' && env.OPEN_KOUNTER_CLEANUP_SECRET.length >= 32
+        })
+      }
     } else {
       const token = await readCleanupToken(request)
       if (!validateScheduledCleanupToken(token, env)) throw new Error('Unauthorized')
       scheduled = true
+      authorized = true
     }
-    authorized = true
     authStore ||= createAuthStore({ env })
-    const result = await authStore.cleanupExpiredChallenges()
+    const result = await authStore.cleanupExpiredChallenges(scheduled ? 'scheduled' : 'manual')
     if (scheduled) logCleanup(result)
     return successResponse(request, result)
   } catch {

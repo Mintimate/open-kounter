@@ -124,9 +124,9 @@ export function normalizeAllowedDomains(domains) {
   return [...new Set(domains.map(normalizeAllowedDomain))]
 }
 
-export function isCounterOriginAllowed(origin, domains) {
-  if (!Array.isArray(domains)) return false
-  if (domains.length === 0) return true
+export function evaluateCounterOrigin(origin, domains) {
+  if (!Array.isArray(domains)) return { allowed: false, matchedRule: null, reason: 'invalid_config' }
+  if (domains.length === 0) return { allowed: true, matchedRule: null, reason: 'allow_all' }
   // Ignore invalid legacy entries without blocking valid entries or rewriting state.
   const allowedDomains = domains.flatMap((domain) => {
     try {
@@ -135,16 +135,74 @@ export function isCounterOriginAllowed(origin, domains) {
       return []
     }
   })
-  if (allowedDomains.includes('*')) return true
+  if (allowedDomains.includes('*')) return { allowed: true, matchedRule: '*', reason: 'wildcard_all' }
   let url
   try {
     url = parseHttpOrigin(origin)
   } catch {
-    return false
+    return { allowed: false, matchedRule: null, reason: 'invalid_origin' }
   }
-  return allowedDomains.some((domain) => {
+  const matched = allowedDomains.find((domain) => {
     if (domain.startsWith('*.')) return url.hostname.endsWith(domain.slice(1))
     if (/^https?:\/\//i.test(domain)) return url.origin === domain
     return url.hostname === domain
   })
+  return matched
+    ? { allowed: true, matchedRule: matched, reason: 'matched' }
+    : { allowed: false, matchedRule: null, reason: 'not_matched' }
+}
+
+export function isCounterOriginAllowed(origin, domains) {
+  return evaluateCounterOrigin(origin, domains).allowed
+}
+
+const RESERVED_TARGETS = new Set(['site-pv', 'site-uv'])
+
+function normalizeIgnoredTarget(pattern) {
+  if (typeof pattern !== 'string') throw new Error('Invalid ignored target pattern')
+  const value = pattern.trim()
+  if (!value || value.length > 256 || /[\s\u0000-\u001f]/.test(value)) {
+    throw new Error('Invalid ignored target pattern')
+  }
+  if (RESERVED_TARGETS.has(value)) {
+    throw new Error('Cannot ignore reserved site counter')
+  }
+  const starCount = (value.match(/\*/g) || []).length
+  if (starCount > 1) throw new Error('Invalid ignored target pattern')
+  if (starCount === 1) {
+    if (value === '*') throw new Error('Invalid ignored target pattern')
+    if (!value.startsWith('*') && !value.endsWith('*')) {
+      throw new Error('Invalid ignored target pattern')
+    }
+  }
+  return value
+}
+
+export function normalizeIgnoredTargets(patterns) {
+  if (!Array.isArray(patterns) || patterns.length > 100) {
+    throw new Error('ignoredTargets must be an array with at most 100 items')
+  }
+  return [...new Set(patterns.map(normalizeIgnoredTarget))]
+}
+
+export function matchIgnoredTarget(target, patterns) {
+  if (typeof target !== 'string' || RESERVED_TARGETS.has(target) || !Array.isArray(patterns) || patterns.length === 0) {
+    return null
+  }
+  for (const raw of patterns) {
+    let rule
+    try {
+      rule = normalizeIgnoredTarget(raw)
+    } catch {
+      continue
+    }
+    if (rule.endsWith('*') && target.startsWith(rule.slice(0, -1))) return rule
+    if (rule.startsWith('*') && target.endsWith(rule.slice(1))) return rule
+    if (target === rule) return rule
+  }
+  return null
+}
+
+export function isTargetIgnored(target, patterns) {
+  return matchIgnoredTarget(target, patterns) !== null
 }

@@ -8,13 +8,18 @@ import {
   successResponse
 } from './_api.js'
 import {
+  evaluateCounterOrigin,
   formatStatsDayKey,
   isCounterOriginAllowed,
+  isTargetIgnored,
   listRecentDayKeys,
+  matchIgnoredTarget,
   normalizeAllowedDomains,
+  normalizeIgnoredTargets,
   validateCounterTarget,
   validateCounterValue
 } from './_counterValidation.js'
+import { getPasskeyConfig } from './_passkey.js'
 
 const STALE_COUNTER_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -63,8 +68,13 @@ export async function onRequest(context) {
     if (action === 'inc') {
       validateCounterTarget(target)
 
-      if (!await checkOriginAllowed(request, authStore)) {
+      const state = await authStore.getState()
+      const origin = request.headers.get('origin')
+      if (origin && !isCounterOriginAllowed(origin, state.allowedDomains)) {
         throw new Error('Origin not allowed')
+      }
+      if (isTargetIgnored(target, state.ignoredTargets)) {
+        return successResponse(request, { time: 0, target, ignored: true })
       }
 
       const [next] = await getCounters().increment([target])
@@ -150,17 +160,51 @@ export async function onRequest(context) {
     if (action === 'get_config') {
       const { state } = await requireAuth(request, authStore, env)
       return successResponse(request, {
-        allowedDomains: state.allowedDomains
+        allowedDomains: state.allowedDomains,
+        ignoredTargets: state.ignoredTargets || []
       })
     }
 
     if (action === 'set_config') {
-      await requireAuth(request, authStore, env)
-      const allowedDomains = normalizeAllowedDomains(body.allowedDomains)
-      const saved = await authStore.setAllowedDomains(allowedDomains)
+      const { state } = await requireAuth(request, authStore, env)
+      let allowedDomains = state.allowedDomains
+      let ignoredTargets = state.ignoredTargets || []
+      if (body.allowedDomains !== undefined) {
+        allowedDomains = await authStore.setAllowedDomains(normalizeAllowedDomains(body.allowedDomains))
+      }
+      if (body.ignoredTargets !== undefined) {
+        ignoredTargets = await authStore.setIgnoredTargets(normalizeIgnoredTargets(body.ignoredTargets))
+      }
 
       return successResponse(request, {
-        allowedDomains: saved
+        allowedDomains,
+        ignoredTargets
+      })
+    }
+
+    if (action === 'diagnose') {
+      const { state } = await requireAuth(request, authStore, env)
+      const passkeyConfig = getPasskeyConfig(request, env)
+      const testOrigin = typeof body.testOrigin === 'string' ? body.testOrigin.trim() : ''
+      const testTarget = typeof body.testTarget === 'string' ? body.testTarget.trim() : ''
+      const originCheck = testOrigin ? evaluateCounterOrigin(testOrigin, state.allowedDomains) : null
+      const matchedIgnoreRule = testTarget ? matchIgnoredTarget(testTarget, state.ignoredTargets) : null
+      const targetCheck = testTarget
+        ? { ignored: matchedIgnoreRule !== null, matchedRule: matchedIgnoreRule }
+        : null
+
+      return successResponse(request, {
+        originCheck,
+        targetCheck,
+        passkey: {
+          rpId: passkeyConfig.rpID,
+          origin: passkeyConfig.origin,
+          rpName: passkeyConfig.rpName
+        },
+        allowedDomainCount: state.allowedDomains.length,
+        ignoredTargetCount: (state.ignoredTargets || []).length,
+        scheduledCleanupEnabled: typeof env.OPEN_KOUNTER_CLEANUP_SECRET === 'string' && env.OPEN_KOUNTER_CLEANUP_SECRET.length >= 32,
+        lastChallengeCleanup: state.lastChallengeCleanup ?? null
       })
     }
 
@@ -173,8 +217,9 @@ export async function onRequest(context) {
         counters: Object.fromEntries(counters.map((item) => [item.target, item])),
         daily: document.daily,
         allowedDomains: state.allowedDomains,
+        ignoredTargets: state.ignoredTargets || [],
         timestamp: Date.now(),
-        version: '2.0'
+        version: '3.0'
       })
     }
 
@@ -186,9 +231,14 @@ export async function onRequest(context) {
 
       const allowedDomains = body.data.allowedDomains === undefined
         ? undefined : normalizeAllowedDomains(body.data.allowedDomains)
+      const ignoredTargets = body.data.ignoredTargets === undefined
+        ? undefined : normalizeIgnoredTargets(body.data.ignoredTargets)
       const imported = await getCounters().replace(body.data.counters, body.data.daily)
       if (allowedDomains !== undefined) {
         await authStore.setAllowedDomains(allowedDomains)
+      }
+      if (ignoredTargets !== undefined) {
+        await authStore.setIgnoredTargets(ignoredTargets)
       }
 
       return successResponse(request, { imported })
@@ -197,11 +247,26 @@ export async function onRequest(context) {
     if (action === 'batch_inc') {
       const targets = validateBatchTargets(requests)
 
-      if (!await checkOriginAllowed(request, authStore)) {
+      const state = await authStore.getState()
+      const origin = request.headers.get('origin')
+      if (origin && !isCounterOriginAllowed(origin, state.allowedDomains)) {
         throw new Error('Origin not allowed')
       }
 
-      const results = await getCounters().increment(targets)
+      const activeIndices = []
+      const activeTargets = []
+      for (let i = 0; i < targets.length; i++) {
+        if (!isTargetIgnored(targets[i], state.ignoredTargets)) {
+          activeIndices.push(i)
+          activeTargets.push(targets[i])
+        }
+      }
+
+      const activeResults = activeTargets.length > 0 ? await getCounters().increment(activeTargets) : []
+      const results = targets.map((t) => ({ target: t, time: 0, ignored: true }))
+      activeIndices.forEach((origIdx, resIdx) => {
+        results[origIdx] = activeResults[resIdx]
+      })
 
       return successResponse(request, results)
     }
@@ -389,16 +454,6 @@ function toCounterListItem(item) {
     created_at: item.created_at,
     updated_at: item.updated_at
   }
-}
-
-async function checkOriginAllowed(request, authStore) {
-  const origin = request.headers.get('origin')
-  if (!origin) {
-    return true
-  }
-
-  const state = await authStore.getState()
-  return isCounterOriginAllowed(origin, state.allowedDomains)
 }
 
 export default { onRequest }
