@@ -1,5 +1,4 @@
-import { createStore, failResponse, optionsResponse, requireAuth, successResponse } from '../_api.js'
-import { loadSystemState, oidcStateKey, writeJson } from '../_blobStore.js'
+import { createAuthStore, failResponse, optionsResponse, requireAuth, successResponse } from '../_api.js'
 import {
   discoverOIDCEndpoints, hasOidcConfig, hashOidcValue, OIDC_TTL_MS,
   oidcCookie, randomOidcValue
@@ -10,11 +9,11 @@ export async function onRequest({ request, env }) {
   try {
     if (!hasOidcConfig(env)) throw new Error('OIDC not configured')
     const url = new URL(request.url)
-    const store = createStore({ env })
+    const authStore = createAuthStore({ env })
     let mode = 'login'
     let tokenHash = null
     if (request.method === 'POST') {
-      const auth = await requireAuth(request, store, env)
+      const auth = await requireAuth(request, authStore, env)
       const body = await request.json()
       if (body.mode !== 'bind') throw new Error('Invalid OIDC mode')
       mode = 'bind'
@@ -23,8 +22,9 @@ export async function onRequest({ request, env }) {
       if ((url.searchParams.get('mode') || 'login') !== 'login' || url.searchParams.has('token')) {
         throw new Error('OIDC binding requires an authenticated POST')
       }
-      const state = await loadSystemState(store)
-      if (!state.oidc?.sub || state.oidc.issuer !== env.OIDC_ISSUER) throw new Error('OIDC not bound')
+      const state = await authStore.getState()
+      const hasBoundIdentity = state.oidcIdentities.some((item) => item.issuer === env.OIDC_ISSUER && item.sub)
+      if (!hasBoundIdentity) throw new Error('OIDC not bound')
     } else {
       throw new Error('Method not allowed')
     }
@@ -33,12 +33,12 @@ export async function onRequest({ request, env }) {
     const nonce = randomOidcValue()
     const browserSecret = randomOidcValue()
     const codeVerifier = randomOidcValue()
-    await writeJson(store, oidcStateKey(state), {
+    const saved = await authStore.putEphemeral('oidc_state', state, {
       state, nonce, mode, tokenHash, codeVerifier,
       issuer: env.OIDC_ISSUER, clientId: env.OIDC_CLIENT_ID, redirectUri: env.OIDC_REDIRECT_URI,
-      browserHash: hashOidcValue(browserSecret),
-      createdAt: Date.now(), expiresAt: Date.now() + OIDC_TTL_MS
-    }, { onlyIfNew: true })
+      browserHash: hashOidcValue(browserSecret)
+    }, OIDC_TTL_MS)
+    if (!saved) throw new Error('OIDC state collision')
     const authUrl = new URL(endpoints.authorization_endpoint)
     for (const [key, value] of Object.entries({
       response_type: 'code', client_id: env.OIDC_CLIENT_ID, redirect_uri: env.OIDC_REDIRECT_URI,

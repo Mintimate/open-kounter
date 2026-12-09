@@ -1,5 +1,4 @@
-import { createStore, failResponse, optionsResponse, requireAuth, successResponse } from '../_api.js'
-import { cleanupExpiredChallenges } from '../_challengeCleanup.js'
+import { createAuthStore, failResponse, optionsResponse, requireAuth, successResponse } from '../_api.js'
 import { validateScheduledCleanupToken } from '../_scheduledCleanupAuth.js'
 
 const MAX_SCHEDULE_PAYLOAD_BYTES = 1024
@@ -50,18 +49,18 @@ export async function onRequest({ request, env }) {
   let authorized = false
   let scheduled = false
   try {
-    let store
+    let authStore
     if (request.headers.has('Authorization')) {
-      store = createStore({ env })
-      await requireAuth(request, store, env)
+      authStore = createAuthStore({ env })
+      await requireAuth(request, authStore, env)
     } else {
       const token = await readCleanupToken(request)
       if (!validateScheduledCleanupToken(token, env)) throw new Error('Unauthorized')
       scheduled = true
     }
     authorized = true
-    store ||= createStore({ env })
-    const result = await cleanupExpiredChallenges(store)
+    authStore ||= createAuthStore({ env })
+    const result = await authStore.cleanupExpiredChallenges()
     if (scheduled) logCleanup(result)
     return successResponse(request, result)
   } catch {

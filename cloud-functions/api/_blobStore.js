@@ -1,6 +1,6 @@
 import { getStore, PreconditionFailedError } from '@edgeone/pages-blob'
 
-import { validateCounterTarget, validateCounterValue } from './_counterValidation.js'
+import { validateCounterTarget, validateCounterValue, validateDeleteTargets } from './_counterValidation.js'
 
 const DEFAULT_STORE_NAME = 'open-kounter'
 const STRONG_CONSISTENCY = 'strong'
@@ -10,6 +10,9 @@ const PASSKEY_USERS_PREFIX = 'passkey/users/'
 const PASSKEY_CREDENTIALS_PREFIX = 'passkey/credentials/'
 const PASSKEY_CHALLENGES_PREFIX = 'passkey/challenges/'
 const PASSKEY_MANAGEMENT_TOKENS_PREFIX = 'passkey/management-tokens/'
+const OIDC_STATES_PREFIX = 'oidc/states/'
+const OIDC_SESSIONS_PREFIX = 'oidc/sessions/'
+const CONSUMED_PREFIX = 'auth/consumed/'
 const LOCKS_PREFIX = 'locks/'
 const DEFAULT_LOCK_TTL_MS = 5000
 const DEFAULT_LOCK_ATTEMPTS = 20
@@ -260,15 +263,15 @@ export function passkeyManagementTokenKey(tokenId) {
 }
 
 export function oidcStateKey(id) {
-  return `oidc/states/${encodeKeySegment(id)}.json`
+  return `${OIDC_STATES_PREFIX}${encodeKeySegment(id)}.json`
 }
 
 export function oidcSessionKey(id) {
-  return `oidc/sessions/${encodeKeySegment(id)}.json`
+  return `${OIDC_SESSIONS_PREFIX}${encodeKeySegment(id)}.json`
 }
 
 export function consumedDocumentKey(key) {
-  return `auth/consumed/${encodeKeySegment(key)}`
+  return `${CONSUMED_PREFIX}${encodeKeySegment(key)}`
 }
 
 export function legacyMigrationLockKey() {
@@ -326,10 +329,7 @@ export async function deleteCounterRecord(store, target) {
 }
 
 export async function deleteCounterRecordsBatch(store, targets) {
-  if (!Array.isArray(targets) || targets.length > 100) {
-    throw new Error('targets must be an array with at most 100 items')
-  }
-  const uniqueTargets = [...new Set(targets.map((target) => validateCounterTarget(target)))]
+  const uniqueTargets = validateDeleteTargets(targets)
   if (uniqueTargets.length === 0) {
     return { deletedCount: 0, targets: [] }
   }
@@ -515,13 +515,20 @@ export function decodeKeySegment(value) {
   return decodeURIComponent(value)
 }
 
+export function isStorageLockKey(key) {
+  return key.startsWith(LOCKS_PREFIX)
+}
+
 export function getStoragePrefixes() {
   return {
     countersDocument: COUNTERS_DOC_KEY,
     passkeyUsers: PASSKEY_USERS_PREFIX,
     passkeyCredentials: PASSKEY_CREDENTIALS_PREFIX,
     passkeyChallenges: PASSKEY_CHALLENGES_PREFIX,
-    passkeyManagementTokens: PASSKEY_MANAGEMENT_TOKENS_PREFIX
+    passkeyManagementTokens: PASSKEY_MANAGEMENT_TOKENS_PREFIX,
+    oidcStates: OIDC_STATES_PREFIX,
+    oidcSessions: OIDC_SESSIONS_PREFIX,
+    consumed: CONSUMED_PREFIX
   }
 }
 

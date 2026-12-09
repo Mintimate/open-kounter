@@ -6,12 +6,16 @@ import {
   passkeyCredentialKey,
   passkeyManagementTokenKey,
   passkeyUserKey,
-  replaceAllCounterRecords,
   updateSystemState,
   validateCounterImport,
   withBlobLock,
   writeJson
 } from './_blobStore.js'
+
+import { createPostgresAuthStore } from './_postgresAuthStore.js'
+import { storageMode } from './_postgresRpc.js'
+import { createCounterStore } from './_counterStore.js'
+import { sanitizeLegacyEphemeral } from './_authTokens.js'
 
 const LEGACY_CHALLENGE_TTL_MS = 5 * 60 * 1000
 const LEGACY_MANAGEMENT_TOKEN_TTL_MS = 5 * 60 * 1000
@@ -49,8 +53,13 @@ export async function fetchLegacyBundle(request, token) {
   return payload.data
 }
 
-export async function importLegacyBundle(store, env, bundle, options = {}) {
+export async function importLegacyBundle(storeOrAuth, env, bundle, options = {}) {
   validateCounterImport(bundle?.counters)
+  if (storageMode(env) === 'postgresql') {
+    const authStore = storeOrAuth?.mode === 'postgresql' ? storeOrAuth : createPostgresAuthStore(env)
+    return authStore.importLegacy(bundle, options)
+  }
+  const store = storeOrAuth?.rawBlobStore ?? storeOrAuth
   return withBlobLock(store, legacyMigrationLockKey(), async () => {
     const counters = bundle?.counters && typeof bundle.counters === 'object' ? bundle.counters : {}
     const passkey = bundle?.passkey && typeof bundle.passkey === 'object' ? bundle.passkey : {}
@@ -74,6 +83,7 @@ export async function importLegacyBundle(store, env, bundle, options = {}) {
       }
     })
 
+    await createCounterStore(store, env).replace(counters)
     const prefixes = getStoragePrefixes()
     const [deletedUsers, deletedCredentials, deletedChallenges, deletedManagementTokens] = await Promise.all([
       deletePrefix(store, prefixes.passkeyUsers),
@@ -82,19 +92,19 @@ export async function importLegacyBundle(store, env, bundle, options = {}) {
       deletePrefix(store, prefixes.passkeyManagementTokens)
     ])
 
-    await replaceAllCounterRecords(store, counters)
-
-    await Promise.all(Object.entries(users).map(([userId, value]) => writeJson(store, passkeyUserKey(userId), value)))
+    await Promise.all(Object.entries(users).map(([userId, value]) => {
+      const sanitized = { ...value, id: value?.id || userId }
+      delete sanitized.token
+      return writeJson(store, passkeyUserKey(userId), sanitized)
+    }))
     await Promise.all(Object.entries(credentials).map(([credentialId, value]) => writeJson(store, passkeyCredentialKey(credentialId), value)))
 
     let importedChallenges = 0
     for (const [challengeId, value] of Object.entries(challenges)) {
       const expiresAt = Number(value?.expiresAt) || ((Number(value?.createdAt) || now) + LEGACY_CHALLENGE_TTL_MS)
       if (expiresAt > now) {
-        await writeJson(store, passkeyChallengeKey(challengeId), {
-          ...value,
-          expiresAt
-        })
+        const sanitized = sanitizeLegacyEphemeral('passkey_challenge', { ...value, expiresAt })
+        await writeJson(store, passkeyChallengeKey(challengeId), sanitized)
         importedChallenges++
       }
     }
@@ -103,10 +113,8 @@ export async function importLegacyBundle(store, env, bundle, options = {}) {
     for (const [tokenId, value] of Object.entries(managementTokens)) {
       const expiresAt = Number(value?.expiresAt) || ((Number(value?.createdAt) || now) + LEGACY_MANAGEMENT_TOKEN_TTL_MS)
       if (expiresAt > now) {
-        await writeJson(store, passkeyManagementTokenKey(tokenId), {
-          ...value,
-          expiresAt
-        })
+        const sanitized = sanitizeLegacyEphemeral('passkey_management', { ...value, expiresAt })
+        await writeJson(store, passkeyManagementTokenKey(tokenId), sanitized)
         importedManagementTokens++
       }
     }

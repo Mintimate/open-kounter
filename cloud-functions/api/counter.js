@@ -1,20 +1,7 @@
+import { formatStatsDayKey, listRecentDayKeys } from './_blobStore.js'
+import { createCounterStore } from './_counterStore.js'
 import {
-  deleteCounterRecord,
-  deleteCounterRecordsBatch,
-  formatStatsDayKey,
-  getCounterRecord,
-  listRecentDayKeys,
-  loadCountersDocument,
-  loadSystemState,
-  normalizeCounterRecord,
-  recordDailyCounterIncrement,
-  replaceAllCounterRecords,
-  updateCountersDocument,
-  updateCounterRecord,
-  updateSystemState
-} from './_blobStore.js'
-import {
-  createStore,
+  createAuthStore,
   jsonResponse,
   optionsResponse,
   requireAuth,
@@ -49,15 +36,15 @@ export async function onRequest(context) {
     return optionsResponse(request)
   }
 
-  const store = createStore(context)
-
   try {
+    const authStore = createAuthStore(context)
+    const getCounters = () => createCounterStore(authStore.rawBlobStore, env)
     const url = new URL(request.url)
 
     if (request.method === 'GET') {
       const target = validateCounterTarget(url.searchParams.get('target'))
 
-      const data = await getCounterRecord(store, target)
+      const data = await getCounters().get(target)
       return successResponse(request, {
         time: data ? data.time : 0,
         target,
@@ -76,28 +63,20 @@ export async function onRequest(context) {
     if (action === 'inc') {
       validateCounterTarget(target)
 
-      if (!await checkOriginAllowed(request, store)) {
+      if (!await checkOriginAllowed(request, authStore)) {
         throw new Error('Origin not allowed')
       }
 
-      const next = await incrementCounter(store, target)
+      const [next] = await getCounters().increment([target])
       return successResponse(request, { time: next.time, target })
     }
 
     if (action === 'set') {
-      await requireAuth(request, store, env)
+      await requireAuth(request, authStore, env)
       validateCounterTarget(target)
       const parsedValue = validateCounterValue(value)
 
-      const next = await updateCounterRecord(store, target, (current) => {
-        const now = Date.now()
-        return {
-          target,
-          time: parsedValue,
-          created_at: current?.created_at || now,
-          updated_at: now
-        }
-      })
+      const next = await getCounters().set(target, parsedValue)
 
       return successResponse(request, {
         time: next.time,
@@ -107,16 +86,16 @@ export async function onRequest(context) {
     }
 
     if (action === 'delete') {
-      await requireAuth(request, store, env)
+      await requireAuth(request, authStore, env)
       validateCounterTarget(target)
 
-      await deleteCounterRecord(store, target)
+      await getCounters().delete([target])
       return successResponse(request, { deleted: true, target })
     }
 
     if (action === 'batch_delete') {
-      await requireAuth(request, store, env)
-      const result = await deleteCounterRecordsBatch(store, body.targets)
+      await requireAuth(request, authStore, env)
+      const result = await getCounters().delete(body.targets)
       return successResponse(request, {
         deleted: true,
         deletedCount: result.deletedCount,
@@ -125,14 +104,14 @@ export async function onRequest(context) {
     }
 
     if (action === 'summary') {
-      await requireAuth(request, store, env)
-      const document = await loadCountersDocument(store)
+      await requireAuth(request, authStore, env)
+      const document = await getCounters().snapshot()
       const counters = Object.values(document.items)
       return successResponse(request, createCounterSummary(counters, document.daily))
     }
 
     if (action === 'list') {
-      await requireAuth(request, store, env)
+      await requireAuth(request, authStore, env)
       const now = Date.now()
       const page = Math.max(1, Number.parseInt(body.page, 10) || 1)
       const pageSize = Math.min(100, Math.max(1, Number.parseInt(body.pageSize, 10) || 20))
@@ -141,7 +120,7 @@ export async function onRequest(context) {
       const prefix = typeof body.prefix === 'string' ? body.prefix.trim() : ''
       const sortBy = SORT_FIELDS.has(body.sortBy) ? body.sortBy : 'updated_at'
       const sortOrder = body.sortOrder === 'asc' ? 'asc' : 'desc'
-      const document = await loadCountersDocument(store)
+      const document = await getCounters().snapshot()
       const counters = Object.values(document.items)
       const filteredCounters = counters
         .filter((item) => matchesCounterFilter(item, filter, now))
@@ -169,30 +148,25 @@ export async function onRequest(context) {
     }
 
     if (action === 'get_config') {
-      const { state } = await requireAuth(request, store, env)
+      const { state } = await requireAuth(request, authStore, env)
       return successResponse(request, {
         allowedDomains: state.allowedDomains
       })
     }
 
     if (action === 'set_config') {
-      await requireAuth(request, store, env)
+      await requireAuth(request, authStore, env)
       const allowedDomains = normalizeAllowedDomains(body.allowedDomains)
-
-      const state = await updateSystemState(store, (current) => ({
-        ...current,
-        allowedDomains,
-        updatedAt: Date.now()
-      }))
+      const saved = await authStore.setAllowedDomains(allowedDomains)
 
       return successResponse(request, {
-        allowedDomains: state.allowedDomains
+        allowedDomains: saved
       })
     }
 
     if (action === 'export_all') {
-      const { state } = await requireAuth(request, store, env)
-      const document = await loadCountersDocument(store)
+      const { state } = await requireAuth(request, authStore, env)
+      const document = await getCounters().snapshot()
       const counters = Object.values(document.items)
 
       return successResponse(request, {
@@ -205,48 +179,44 @@ export async function onRequest(context) {
     }
 
     if (action === 'import_all') {
-      await requireAuth(request, store, env)
+      await requireAuth(request, authStore, env)
       if (!body.data || !body.data.counters) {
         throw new Error('Invalid import data')
       }
 
       const allowedDomains = body.data.allowedDomains === undefined
         ? undefined : normalizeAllowedDomains(body.data.allowedDomains)
-      const imported = await replaceAllCounterRecords(store, body.data.counters, body.data.daily)
+      const imported = await getCounters().replace(body.data.counters, body.data.daily)
       if (allowedDomains !== undefined) {
-        await updateSystemState(store, (current) => ({
-          ...current,
-          allowedDomains,
-          updatedAt: Date.now()
-        }))
+        await authStore.setAllowedDomains(allowedDomains)
       }
 
       return successResponse(request, { imported })
     }
 
     if (action === 'migrate_legacy') {
-      const auth = await requireAuth(request, store, env)
+      const auth = await requireAuth(request, authStore, env)
       const migration = legacyBundle
-        ? await importLegacyBundle(store, env, legacyBundle)
-        : await migrateFromLegacy(request, env, store, legacyToken || body.token || auth.token)
+        ? await importLegacyBundle(authStore, env, legacyBundle)
+        : await migrateFromLegacy(request, env, authStore, legacyToken || body.token || auth.token)
       return successResponse(request, migration)
     }
 
     if (action === 'batch_inc') {
       const targets = validateBatchTargets(requests)
 
-      if (!await checkOriginAllowed(request, store)) {
+      if (!await checkOriginAllowed(request, authStore)) {
         throw new Error('Origin not allowed')
       }
 
-      const results = await incrementCountersBatch(store, targets)
+      const results = await getCounters().increment(targets)
 
       return successResponse(request, results)
     }
 
     if (target !== undefined) {
       validateCounterTarget(target)
-      const data = await getCounterRecord(store, target)
+      const data = await getCounters().get(target)
       return successResponse(request, {
         time: data ? data.time : 0,
         target
@@ -262,33 +232,6 @@ export async function onRequest(context) {
   }
 }
 
-async function incrementCounter(store, target) {
-  validateCounterTarget(target)
-  let updatedRecord = null
-  await updateCountersDocument(store, (current) => {
-    const now = Date.now()
-    const currentRecord = Object.hasOwn(current.items, target) ? current.items[target] : null
-    const nextRecord = normalizeCounterRecord(target, {
-      target,
-      time: validateCounterValue(validateCounterValue(currentRecord?.time ?? 0) + 1),
-      created_at: currentRecord?.created_at || now,
-      updated_at: now
-    })
-    const nextItems = { ...current.items }
-    Object.defineProperty(nextItems, target, {
-      value: nextRecord, enumerable: true, configurable: true, writable: true
-    })
-    updatedRecord = nextRecord
-    return {
-      ...current,
-      items: nextItems,
-      daily: recordDailyCounterIncrement(current.daily, [target], now),
-      updatedAt: now
-    }
-  })
-  return updatedRecord
-}
-
 function validateBatchTargets(requests) {
   if (!Array.isArray(requests) || requests.length > MAX_BATCH_SIZE) {
     throw new Error(`requests must be an array with at most ${MAX_BATCH_SIZE} items`)
@@ -299,50 +242,6 @@ function validateBatchTargets(requests) {
       : typeof item.path === 'string' ? item.path.match(/\/classes\/Counter\/(.+)$/)?.[1] : undefined
     return validateCounterTarget(target)
   })
-}
-
-async function incrementCountersBatch(store, targets) {
-  if (targets.length === 0) return []
-  const results = []
-  await updateCountersDocument(store, (current) => {
-    const now = Date.now()
-    const next = {
-      ...current,
-      items: {
-        ...current.items
-      },
-      updatedAt: now
-    }
-
-    for (const target of targets) {
-      const record = Object.hasOwn(next.items, target) ? next.items[target] : {
-        target,
-        time: 0,
-        created_at: now,
-        updated_at: now
-      }
-
-      const updated = {
-        target,
-        time: validateCounterValue(validateCounterValue(record.time) + 1),
-        created_at: record.created_at || now,
-        updated_at: now
-      }
-
-      Object.defineProperty(next.items, target, {
-        value: updated, enumerable: true, configurable: true, writable: true
-      })
-      results.push({
-        target,
-        time: updated.time
-      })
-    }
-
-    next.daily = recordDailyCounterIncrement(current.daily, targets, now)
-    return next
-  })
-
-  return results
 }
 
 function createCounterSummary(counters, daily = {}, now = Date.now()) {
@@ -500,13 +399,13 @@ function toCounterListItem(item) {
   }
 }
 
-async function checkOriginAllowed(request, store) {
+async function checkOriginAllowed(request, authStore) {
   const origin = request.headers.get('origin')
   if (!origin) {
     return true
   }
 
-  const state = await loadSystemState(store)
+  const state = await authStore.getState()
   return isCounterOriginAllowed(origin, state.allowedDomains)
 }
 

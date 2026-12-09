@@ -12,6 +12,13 @@ export function validateCounterValue(value) {
   return count
 }
 
+export function validateDeleteTargets(targets) {
+  if (!Array.isArray(targets) || targets.length > 100) {
+    throw new Error('targets must be an array with at most 100 items')
+  }
+  return [...new Set(targets.map(validateCounterTarget))]
+}
+
 function parseHttpOrigin(value) {
   if (!/^https?:\/\/[^/?#@]+\/?$/i.test(value) || /[\s\\]/.test(value)) throw new Error('Invalid allowed domain')
   const url = new URL(value)

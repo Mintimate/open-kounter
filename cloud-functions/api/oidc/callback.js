@@ -1,8 +1,4 @@
-import { createStore, failResponse } from '../_api.js'
-import {
-  consumeTransientJson, loadSystemState, oidcSessionKey, oidcStateKey,
-  readJson, updateSystemState, writeJson
-} from '../_blobStore.js'
+import { createAuthStore, failResponse } from '../_api.js'
 import {
   browserCookie, discoverOIDCEndpoints, exchangeOidcCode, hasOidcConfig,
   hashOidcValue, oidcRedirect, randomOidcValue, verifyOidcIdToken
@@ -15,14 +11,13 @@ export async function onRequest({ request, env }) {
     const url = new URL(request.url)
     const stateId = url.searchParams.get('state')
     if (!stateId || !/^[A-Za-z0-9_-]{43}$/.test(stateId)) throw new Error('Invalid OIDC state')
-    const store = createStore({ env })
-    const key = oidcStateKey(stateId)
-    const pending = await readJson(store, key)
+    const authStore = createAuthStore({ env })
+    const pending = await authStore.peekEphemeral('oidc_state', stateId)
     const cookie = browserCookie(request)
     if (!cookie || !pending?.browserHash || hashOidcValue(cookie) !== pending.browserHash) {
       throw new Error('OIDC browser mismatch')
     }
-    const state = await consumeTransientJson(store, key)
+    const state = await authStore.consumeEphemeral('oidc_state', stateId)
     if (!state || state.state !== stateId || state.issuer !== env.OIDC_ISSUER
       || state.clientId !== env.OIDC_CLIENT_ID || state.redirectUri !== env.OIDC_REDIRECT_URI) {
       throw new Error('OIDC state expired or configuration changed')
@@ -34,31 +29,33 @@ export async function onRequest({ request, env }) {
     const identity = await verifyOidcIdToken(tokens.id_token, env, state.nonce, endpoints)
 
     if (state.mode === 'bind') {
-      await updateSystemState(store, (current) => {
-        if (![env.ADMIN_TOKEN, current.token].filter(Boolean).some((token) => hashOidcValue(token) === state.tokenHash)) {
-          throw new Error('Administrator authorization expired')
-        }
-        return { ...current, oidc: {
-          sub: identity.sub, issuer: identity.iss,
-          email: typeof identity.email === 'string' ? identity.email : '',
-          name: typeof identity.name === 'string' ? identity.name : '',
-          boundAt: Date.now()
-        }, updatedAt: Date.now() }
+      const current = await authStore.getState()
+      const effectiveToken = env.ADMIN_TOKEN || current.token
+      if (!effectiveToken || hashOidcValue(effectiveToken) !== state.tokenHash) {
+        throw new Error('Administrator authorization expired')
+      }
+      await authStore.bindOidcIdentity({
+        sub: identity.sub,
+        issuer: identity.iss,
+        email: typeof identity.email === 'string' ? identity.email : '',
+        name: typeof identity.name === 'string' ? identity.name : ''
       })
       return oidcRedirect(env, { oidc_bound: 'true' })
     }
     if (state.mode !== 'login') throw new Error('Invalid OIDC mode')
-    const current = await loadSystemState(store)
-    if (current.oidc?.sub !== identity.sub || current.oidc?.issuer !== identity.iss) {
+    const current = await authStore.getState()
+    const matched = current.oidcIdentities.find((item) => item.issuer === identity.iss && item.sub === identity.sub)
+    if (!matched) {
       throw new Error('OIDC identity mismatch')
     }
     const token = env.ADMIN_TOKEN || current.token
     if (!token) throw new Error('Not initialized')
     const sessionId = randomOidcValue()
-    await writeJson(store, oidcSessionKey(sessionId), {
-      sessionId, sub: identity.sub, issuer: identity.iss, boundAt: current.oidc.boundAt,
-      tokenHash: hashOidcValue(token), createdAt: Date.now(), expiresAt: Date.now() + 60000
-    }, { onlyIfNew: true })
+    const saved = await authStore.putEphemeral('oidc_session', sessionId, {
+      sessionId, sub: identity.sub, issuer: identity.iss, boundAt: matched.boundAt,
+      tokenHash: hashOidcValue(token)
+    }, 60_000)
+    if (!saved) throw new Error('OIDC session collision')
     return oidcRedirect(env, { oidc_session: sessionId })
   } catch {
     // Never reflect provider payloads, authorization codes or internal errors in URLs/logs.
