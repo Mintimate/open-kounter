@@ -41,7 +41,9 @@ UV 由接入端按浏览器本地记录去重，不代表跨设备独立用户�
 
 ## 快速开始
 
-选择以下任意一种方式部署到 EdgeOne Makers：
+本版使用 **Makers PostgreSQL** 作为唯一数据源。新用户可任选下方一种方式创建项目。
+
+> **已有 Blob 实例请先备份。** 可在旧版 Open Kounter 后台点击「导出 JSON」，也可在 EdgeOne（EO）控制台从旧项目的 Blob 存储下载 `system/counters.json`（v2.1）。两种文件都能在新版后台通过「导入 JSON」恢复统计。后台导出的备份还包含域名白名单。选用 EO 快照时，请另行保存原白名单。跟随 `main` 自动部署的项目，请在新版触发部署前完成备份。[从 Blob 版升级](docs/deployment.md#从-blob-版升级)
 
 ### 方式一：Git Clone + CLI
 
@@ -75,7 +77,11 @@ edgeone makers deploy -n open-kounter
 
 三种方式使用相同构建配置：**Vite · Node.js 22 · `npm run build:makers` · 输出目录 `dist`**。
 
-在 EdgeOne Makers 控制台绑定 **Makers PostgreSQL**（环境变量名保持默认 `MY_PG`）并部署后，系统会自动执行初始化迁移。访问项目网址创建管理员 Token（已预设 `ADMIN_TOKEN` 时直接登录），再按 [网站接入与 AI 迁移](docs/integration.md) 接入统计。详见 [PostgreSQL 部署说明](docs/deployment.md#postgresql-存储)。
+**首次部署**时，创建项目后还需完成以下步骤。
+
+1. 在 Makers 控制台的「PostgreSQL」页面创建专用空库，绑定到同一工作空间中刚创建的项目，选择生产环境，变量前缀保留 `MY_PG`。
+2. 使用上面选定的入口重新部署同一项目。通过 Makers 按钮导入的项目，在控制台点击「重新部署」。此次部署会自动建表。[绑定与重新部署说明](docs/deployment.md#postgresql-存储)
+3. 确认部署成功后打开站点，按提示创建管理员 Token（已预设 `ADMIN_TOKEN` 时直接登录），再为网站接入统计。[网站接入指南](docs/integration.md)
 
 ## 界面预览
 

@@ -10,9 +10,9 @@ Open Kounter 提供三种部署方式，选择其中一种即可：
 | [CNB Fork 后点击部署按钮](#cnb-按钮部署) | 在 CNB 上 Fork 仓库，在自己的仓库中填写 Token 与项目名并启动流水线 |
 | [EdgeOne Makers 一键部署按钮](#edgeone-makers-按钮部署) | 点击部署按钮，在 Makers 控制台导入 GitHub 仓库并部署 |
 
-三种方式默认使用 [Blob 存储](#blob-存储)。如需使用关系型数据库，请先完成 [PostgreSQL 绑定与建表](#postgresql-存储)。存储就绪后再[初始化管理员 Token](#初始化与登录)。
+**首次部署**可任选上表中的入口创建项目。三种方式都使用 Makers PostgreSQL 作为唯一数据源。项目创建后，按[绑定与重新部署步骤](#postgresql-存储)完成建表，再[初始化管理员 Token](#初始化与登录)。
 
-仓库保留 EdgeOne Pages 的目录及 SDK 命名，平台界面也可能显示为 EdgeOne Makers。平台文档：[Cloud Functions](https://pages.edgeone.ai/document/cloud-functions) · [Blob 存储](https://pages.edgeone.ai/document/blob-storage)。
+> **已有 Blob 实例请在部署前备份。** 本次升级移除了 Blob 存储支持。可从旧版 Open Kounter 后台导出 JSON，也可从 EdgeOne（EO）控制台下载 Blob 统计快照。若生产环境跟随 `main` 自动部署，请在新版触发部署前保存文件。[从 Blob 版升级](#从-blob-版升级)
 
 ## Git Clone + CLI
 
@@ -39,7 +39,7 @@ edgeone makers deploy -n open-kounter
 2. 进入**自己 Fork 后的 CNB 仓库**，打开「代码」→ `main` 分支页面，找到并点击 **部署到 EdgeOne Makers**。触发按钮需要该仓库的写权限。
 3. 填写自己的 **EdgeOne Makers Token**（在 Makers 控制台的 [API Token](https://pages.edgeone.ai/document/api-token) 页面创建）和 **EdgeOne Makers 项目名**；项目名默认 `open-kounter`，可修改。
 4. 确认后，CNB 使用 Node.js 22 安装依赖及固定版本的 EdgeOne CLI，从仓库根目录构建并部署到**生产环境**。项目不存在时自动创建；已有同名项目会更新部署，且须为支持 CLI 部署的「直接上传」类型。
-5. 等待流水线完成，从部署日志最后的 JSON 结果中打开 `url`，保留完整查询参数。首次部署后按选定的后端完成存储设置，再[初始化](#初始化与登录)。
+5. 项目创建后，按[PostgreSQL 存储](#postgresql-存储)中的步骤绑定数据库，再用同一项目名运行一次部署流水线。成功后，从部署日志最后的 JSON 结果中打开 `url`，保留完整查询参数。
 
 按钮定义在 [`.cnb/web_trigger.yml`](../.cnb/web_trigger.yml)，对应 [`.cnb.yml`](../.cnb.yml) 的 `main.web_trigger_deploy_makers` 事件。此流程不依赖维护者的密钥仓库，与 `push` 自动同步及部署流程独立。CLI 自动执行 `edgeone.json` 的 `npm run build:makers`，同时构建前端、Cloud Functions 和 Edge Functions，无需手动上传 `dist`。
 
@@ -51,7 +51,7 @@ edgeone makers deploy -n open-kounter
 
 [![使用 EdgeOne Makers 部署](https://cdnstatic.tencentcs.com/edgeone/pages/deploy.svg)](https://console.cloud.tencent.com/edgeone/pages/new?repository-url=https://github.com/Mintimate/open-kounter)
 
-该入口使用 [GitHub 镜像](https://github.com/Mintimate/open-kounter)，建议先在 GitHub 上 Fork，并在控制台确认导入地址为自己的 Fork。检查下方构建配置后开始部署；无需使用 CNB 的 Fork 或按钮流程。项目主仓库仍位于 [CNB](https://cnb.cool/Mintimate/tool-forge/open-kounter)。
+按钮预填 Open Kounter 的 GitHub 镜像地址。如果使用自己的 Fork，请在控制台确认导入地址。核对下方构建配置后开始部署。项目创建后绑定 PostgreSQL，再在该项目的控制台点击「重新部署」。[PostgreSQL 绑定步骤](#postgresql-存储)
 
 ## 构建配置
 
@@ -62,15 +62,7 @@ edgeone makers deploy -n open-kounter
 | 输出目录 | `dist`（配置字段为 `outputDirectory`） |
 | Node 版本 | `22` |
 
-配置以 [`edgeone.json`](../edgeone.json) 为准。`npm run build` 仅用于本地前端构建；Makers 部署须使用 `npm run build:makers`，在前端构建后生成 `.edgeone/routes.json`，保留函数路由、静态资源优先匹配和 SPA fallback，并注册[原生定时清理](maintenance.md#原生定时清理)。构建与云函数运行时使用同一个 `OPEN_KOUNTER_STORAGE`。请在 Makers 对应环境设置该变量。从 PostgreSQL 切回 Blob 时，显式设置为 `blob` 后重新部署，避免本地 CLI 沿用 `.env` 中的旧值。
-
-| `OPEN_KOUNTER_STORAGE` | 构建行为 | 运行时后端 |
-|---|---|---|
-| 未设置、空值、`blob` | 无需数据库或源迁移目录。清理上次构建留下的 SQL，在 `.edgeone/postgres/` 放置非 SQL 占位文件，便于 Makers CLI 保留私有目录 | Blob |
-| `postgresql`（如 `PostgreSQL`） | 校验 [`db/migrations/`](../db/migrations/) 的 SQL，读取绑定库的迁移记录，将待执行的文件打包到私有 `.edgeone/postgres/` | Makers PostgreSQL |
-| 其他值 | 构建报错 | 配置错误 |
-
-迁移和路由文件均保存在 `dist/` 之外。
+配置以 [`edgeone.json`](../edgeone.json) 为准。`npm run build` 用于本地前端构建。`npm run build:makers` 还会生成 `.edgeone/routes.json`，保留函数路由、静态资源优先匹配和 SPA fallback，并按配置注册定时清理。迁移 SQL 打包到私有目录 `.edgeone/postgres/`，与路由文件一起保存在 `dist/` 之外。[Makers 原生定时任务](maintenance.md#makers-原生定时任务)
 
 manifest 生成器适配本仓库的静态 JavaScript 函数入口和 SPA。新增动态函数路由、其它函数运行时、框架默认导出、Middleware、Agents 或额外的 `headers` / `redirects` / `rewrites` 时，须同步扩展生成器；遇到这些不支持的配置会明确中止构建，避免静默丢失路由配置。
 
@@ -78,13 +70,25 @@ manifest 生成器适配本仓库的静态 JavaScript 函数入口和 SPA。新�
 
 Open Kounter 使用 **Makers PostgreSQL** 作为唯一数据源，将计数、近 30 天按日趋势、管理员配置、Passkey 用户与设备凭证、短期凭据及其消费状态全部保存在关系表中。Cloud Functions 通过服务端 HTTPS Data API 调用数据库事务 RPC。
 
-1. 在 Makers 的 PostgreSQL 页面创建或选择数据库，将其绑定到同一工作空间的目标项目。变量前缀保持默认 `MY_PG`，由平台向目标环境注入 `MY_PG_URL` 和 `MY_PG_SECRET_KEY`。[Makers PostgreSQL 快速开始](https://pages.edgeone.ai/zh/document/postgresql-quick-start)
-2. 按上文所选入口构建并部署。`edgeone.json` 声明 `integrations.postgres.migrations` 指向 `.edgeone/postgres`，由平台在部署中执行仓库随包的 `001`~`006` 迁移文件。
-3. 在部署详情中确认数据库迁移和整个部署都成功，再访问站点初始化。若缺少数据库绑定或所需表、函数，登录页会显示相应的配置提示。
+1. **创建项目。** 通过上文任一入口在 Makers 中创建 Open Kounter 项目。如果首次构建已启动，可以等项目出现在控制台后继续绑定。此时构建脚本可以打包迁移文件，登录和计数功能要等数据库建表后才能使用。
+2. **绑定数据库。** 在同一工作空间的「PostgreSQL」页面，创建或选择一个专用于 Open Kounter 的空库，绑定到刚创建的项目，选择生产环境。变量前缀保留默认的 `MY_PG`，平台会向所选环境注入 `MY_PG_URL` 和 `MY_PG_SECRET_KEY`。[Makers 存储说明](https://edgeone.ai/zh/document/210063123181080576)
+3. **重新部署同一项目。** Git 导入的项目在 Makers 控制台点击「重新部署」。使用 CLI 的项目再次运行 `edgeone makers deploy -n <原项目名>`。使用 CNB 按钮的项目用原项目名再次触发流水线。Makers 会在部署过程中执行随包的 SQL 迁移。
+4. **确认建表成功。** 在部署详情中确认数据库迁移和部署均成功，再打开站点[初始化与登录](#初始化与登录)。若登录页仍提示需要配置 PostgreSQL，请检查数据库绑定的项目、环境和变量前缀，并查看这次部署的迁移结果。
 
-**首次部署和后续升级。** 首次部署会在专用空库创建 `public.open_kounter_schema_migrations` 和业务表。每份迁移末尾都记下文件名和源文件的 SHA-256 摘要。下次发布时，构建通过服务端 Data API 只读核对这份记录，只提交新增文件。如果已执行文件被改写、移除，或记录出现断档，构建停止并报错。
+**首次部署和后续升级。** 首次绑定空库后，Makers 执行 `001` 至 `006` 迁移，创建 `public.open_kounter_schema_migrations` 和业务表。每份迁移末尾都记下文件名和源文件的 SHA-256 摘要。下次发布时，构建通过服务端 Data API 只读核对这份记录，只提交新增文件。如果已执行文件被改写、移除，或记录出现断档，构建停止并报错。
 
-**从旧版升级。** 若此前部署过旧版（含 Blob / OIDC / 旧迁移 `001`~`009`），请先在旧版后台「导出 JSON」保存完整备份，清空或重建目标 PostgreSQL 数据库后重新部署，再通过「导入 JSON」恢复数据。详见 [破坏性版本升级说明](maintenance.md#破坏性版本纯-postgresql-基线)。
+## 从 Blob 版升级
+
+当前版本已经全面升级为 PostgreSQL，旧 Blob 中的统计需要通过 JSON 备份迁入。
+
+1. **升级前保存备份。** 任选下列一种方式，确认文件已下载到本地。跟随 `main` 自动部署的项目，请在新版触发部署前完成此步。在线站点可在保存最终备份前暂停上报，避免后续计数继续写入旧库。
+
+   - **从旧版 Open Kounter 后台导出。** 在「系统设置与维护 → 数据备份与报表导出」点击「导出 JSON」。文件包含计数器、近 30 天按日统计和域名白名单。
+   - **从 EO 控制台下载。** 打开旧项目的 Blob 存储，选择旧版使用的存储空间（默认 `open-kounter`，自定义过则选择实际名称），进入 `system` 目录，下载 `counters.json`。这份 v2.1 快照包含计数器及已保存的按日统计。若旧站配置了域名白名单，请另行记录，以便在新版恢复。
+
+2. **绑定空库并部署新版。** 在现有 Makers 项目上绑定专用 PostgreSQL 空库，保留 `MY_PG` 前缀，然后部署新版。检查迁移和部署结果后，按[初始化与登录](#初始化与登录)进入新版后台。曾使用旧版 PostgreSQL `001`~`009` 迁移的实例也应使用新空库。[旧版 PostgreSQL 升级说明](maintenance.md#破坏性版本纯-postgresql-基线)
+3. **导入备份。** 在新版「数据备份与报表导出」点击「导入 JSON」，直接选择后台导出的 JSON 或 EO 下载的 `system/counters.json`。核对弹窗中的计数器数量后确认覆盖导入，两种文件都会替换目标库的全部计数器和按日统计。后台备份同时恢复文件里的域名白名单。EO 快照保留目标站点当前的白名单，如需沿用旧站规则，请按升级前的记录手动配置。[历史快照导入说明](maintenance.md#历史-blob-统计快照导入)
+4. **核对后恢复上报。** 抽查常用页面的计数、按日趋势和来源白名单。用过 Passkey 的管理员需在新版后台重新绑定设备。
 
 ## 初始化与登录
 
