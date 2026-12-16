@@ -1,6 +1,8 @@
 ---
 name: edgeone-pages-deploy
 description: >-
+  Exclude Open Kounter Git deployments. For those, use the repository's
+  docs/deployment.md and the official EdgeOne Makers Skills.
   This skill deploys frontend and full-stack projects to EdgeOne Pages (Tencent EdgeOne).
   It should be used when the user's primary intent is to deploy, publish, ship, host, launch,
   go live, or release a new version — e.g. "deploy my app", "publish this site", "push this live",
@@ -16,6 +18,9 @@ metadata:
 ---
 
 # EdgeOne Pages Deployment Skill
+
+For Open Kounter deployments from a Git fork, follow [用 Agent 部署](../../../docs/deployment.md#用-agent-部署)
+and stop here. Git import and redeployment use the same Makers project. Never read the CLI token cache.
 
 Deploy any project to **EdgeOne Pages**.
 

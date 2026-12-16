@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="#快速开始"><strong>快速部署</strong></a> ·
+  <a href="docs/deployment.md#用-agent-部署"><strong>Agent 部署提示词</strong></a> ·
   <a href="docs/integration.md"><strong>网站接入</strong></a> ·
   <a href="https://cnb.cool/Mintimate/tool-forge/open-kounter">CNB 主仓库</a> ·
   <a href="https://github.com/Mintimate/open-kounter">GitHub 镜像</a>
@@ -41,7 +42,7 @@ UV 由接入端按浏览器本地记录去重，不代表跨设备独立用户�
 
 ## 快速开始
 
-本版使用 **Makers PostgreSQL** 作为唯一数据源。新用户可任选下方一种方式创建项目。
+本版使用 **Makers PostgreSQL** 作为唯一数据源。新用户可以把[部署提示词](docs/deployment.md#用-agent-部署)复制给 Codex、WorkBuddy 等 Agent，让它导入你的 GitHub Fork、绑定数据库并验证部署。手动部署可选下方三种方式。
 
 > **已有 Blob 实例请先备份。** 可在旧版 Open Kounter 后台点击「导出 JSON」，也可在 EdgeOne（EO）控制台从旧项目的 Blob 存储下载 `system/counters.json`（v2.1）。两种文件都能在新版后台通过「导入 JSON」恢复统计。后台导出的备份还包含域名白名单。选用 EO 快照时，请另行保存原白名单。跟随 `main` 自动部署的项目，请在新版触发部署前完成备份。[从 Blob 版升级](docs/deployment.md#从-blob-版升级)
 
@@ -79,7 +80,7 @@ edgeone makers deploy -n open-kounter
 
 **首次部署**时，创建项目后还需完成以下步骤。
 
-1. 在 Makers 控制台的「PostgreSQL」页面创建专用空库，绑定到同一工作空间中刚创建的项目，选择生产环境，变量前缀保留 `MY_PG`。
+1. 建议先在生产环境预设并妥善保存 `ADMIN_TOKEN`，避免他人抢先初始化。再在 Makers 控制台的「PostgreSQL」页面创建专用空库，绑定到同一工作空间中刚创建的项目，选择生产环境，变量前缀保留 `MY_PG`。
 2. 使用上面选定的入口重新部署同一项目。通过 Makers 按钮导入的项目，在控制台点击「重新部署」。此次部署会自动建表。[绑定与重新部署说明](docs/deployment.md#postgresql-存储)
 3. 确认部署成功后打开站点，按提示创建管理员 Token（已预设 `ADMIN_TOKEN` 时直接登录），再为网站接入统计。[网站接入指南](docs/integration.md)
 
@@ -108,7 +109,7 @@ edgeone makers deploy -n open-kounter
 
 | 文档 | 内容 |
 |---|---|
-| [部署与配置](docs/deployment.md) | Git Clone + CLI、CNB Fork 按钮、Makers 按钮及部署后配置 |
+| [部署与配置](docs/deployment.md) | Agent 部署提示词、CLI、CNB 与 Makers 部署按钮、首次部署验证 |
 | [网站接入与 AI 迁移](docs/integration.md) | 适配器行为、UV 去重和 LeanCloud 迁移 Skill |
 | [API 参考](docs/api.md) | 请求参数、响应示例、鉴权与 Passkey |
 | [维护与升级](docs/maintenance.md) | 原生定时清理、旧版本升级及数据维护 |
@@ -116,7 +117,7 @@ edgeone makers deploy -n open-kounter
 
 开发和 PR 请提交到 **CNB 主仓库**。GitHub 的 `main` 由 CNB 单向同步，详细约定见 [开发指南](docs/development.md#主仓库与镜像)。
 
-项目背景：[LeanCloud 遗憾谢幕：基于 EdgeOne Blob 打造高性能 PV/UV 访客统计](https://www.mintimate.cn/2026/02/14/openKounter/)。部署和接口行为以当前仓库文档与代码为准。
+项目背景：[LeanCloud 遗憾谢幕，用 EdgeOne Makers 和 PostgreSQL 搭建 PV/UV 计数器](https://www.mintimate.cn/2026/02/14/openKounter/)。部署和接口行为以当前仓库文档与代码为准。
 
 ## 许可证
 

@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [网站接入](integration.md) · [API 文档](api.md) · [维护与升级](maintenance.md)
 
-Open Kounter 提供三种部署方式，选择其中一种即可：
+新建实例可以直接复制[给 Agent 的部署提示词](#用-agent-部署)，也可以手动选择以下入口。
 
 | 方式 | 操作入口 |
 |---|---|
@@ -10,9 +10,75 @@ Open Kounter 提供三种部署方式，选择其中一种即可：
 | [CNB Fork 后点击部署按钮](#cnb-按钮部署) | 在 CNB 上 Fork 仓库，在自己的仓库中填写 Token 与项目名并启动流水线 |
 | [EdgeOne Makers 一键部署按钮](#edgeone-makers-按钮部署) | 点击部署按钮，在 Makers 控制台导入 GitHub 仓库并部署 |
 
-**首次部署**可任选上表中的入口创建项目。三种方式都使用 Makers PostgreSQL 作为唯一数据源。项目创建后，按[绑定与重新部署步骤](#postgresql-存储)完成建表，再[初始化管理员 Token](#初始化与登录)。
+所有方式都使用 Makers PostgreSQL 作为唯一数据源。建议在首次绑定数据库前[预设管理员 Token](#初始化与登录)，再按[绑定与重新部署步骤](#postgresql-存储)完成建表。
 
 > **已有 Blob 实例请在部署前备份。** 本次升级移除了 Blob 存储支持。可从旧版 Open Kounter 后台导出 JSON，也可从 EdgeOne（EO）控制台下载 Blob 统计快照。若生产环境跟随 `main` 自动部署，请在新版触发部署前保存文件。[从 Blob 版升级](#从-blob-版升级)
+
+## 用 Agent 部署
+
+在空目录里打开 Codex、WorkBuddy 等支持终端和浏览器操作的 Agent，复制下面整段话。准备好 GitHub、腾讯云账号和一个密码管理器。此流程适用于**全新实例**，已有数据请先看[升级与备份](maintenance.md#升级与数据恢复说明)。
+
+```text
+请直接帮我把开源 PV/UV 计数器 Open Kounter 全新部署到腾讯云 EdgeOne Makers，并验证服务可用。
+
+项目：https://github.com/Mintimate/open-kounter
+部署指南：https://github.com/Mintimate/open-kounter/blob/main/docs/deployment.md
+官方 Skills：https://github.com/TencentEdgeOne/edgeone-makers-tools
+PostgreSQL：https://makers.edgeone.link/document/postgresql-quick-start
+
+1. 先读部署指南和 edgeone.json。使用官方 Makers Skills 和 EdgeOne CLI，缺少时先安装。
+   协助我登录腾讯云和 GitHub，确认目标工作空间。
+2. Fork 到我的 GitHub 账号，在 Makers 用「导入 Git 仓库」选择我的 Fork。
+   开启 main 分支生产环境自动部署，加速区域选全球（含中国大陆）。
+   不要用 CLI 直接上传或覆盖已有项目。
+3. 从仓库根目录构建，使用 Vite、Node.js 22、npm run build:makers，输出目录 dist。
+4. 绑定数据库前，用我的密码管理器生成并保存随机 ADMIN_TOKEN，安全填入生产环境变量。
+   无法安全填充时，让我自行生成、保存并在控制台填写。首次登录和绑定 Passkey 留给我。
+5. 在同一工作空间新建专用 Makers PostgreSQL 空库，优先广州。
+   绑定到该项目的生产环境，变量前缀保留 MY_PG。若需申请内测，引导我申请，通过后继续。
+6. 重新部署同一项目，确认迁移和部署成功。让仓库自带的 SQL 自动创建表和 RPC。
+   不要手动执行示例 SQL，也不用开通 Blob。
+7. 打开登录页，在本地克隆的 Fork 中按部署指南运行 node scripts/verify-makers.mjs。
+   只读检查管理员状态、Passkey 和计数查询，接口都要返回 code=0。
+   不要调用 /api/init 或写入测试计数。
+
+优先用免费资源。付费或更换地域前先征得我同意。密钥不得出现在聊天、日志、前端或 Git 中。
+遇到问题请先自行排查。需要授权、人工验证或工具无法操作控制台时，告诉我具体点击位置，完成后继续。
+
+完成后给我 Fork 和项目控制台链接、站点地址及逐项验证结果。
+若只有临时签名链接，告诉我在哪里打开。说明如何安全取用管理员 Token。
+最后告诉我如何绑定自定义域名和填写 Hexo 的 server_url。
+```
+
+### 执行要点
+
+- **登录和授权**。按[官方 Skills 说明](https://cloud.tencent.com/document/product/1552/129329)使用 `npx skills add TencentEdgeOne/edgeone-makers-tools` 安装缺少的技能。按其中的 CLI 指引检查版本，用 `PAGES_SOURCE=skills edgeone whoami --json` 核对登录状态。登录、GitHub 授权和内测申请由本人确认。若 Agent 无权操作控制台，只需本人接手对应步骤，完成后在同一对话中继续。
+- **核对部署目标**。在 Makers [导入 Git 仓库](https://cloud.tencent.com/document/product/1552/127369)时仅授权目标 Fork。确认生产环境关联的是自己 Fork 的 `main`，并核对[构建配置](#构建配置)。上游更新需要先同步到 Fork 才能触发部署。[直接上传](https://cloud.tencent.com/document/product/1552/127371)创建的项目无法切换为 Git 集成，不要另跑 `edgeone makers deploy`。
+- **保护凭证**。用密码管理器生成并保存高强度随机 `ADMIN_TOKEN`。只通过安全填充或本人输入设置生产环境变量。无需读取 CLI 凭证缓存、拉取整份环境变量或复制数据库密钥。若需要[定时清理](maintenance.md#makers-原生定时任务)，另设至少 32 字符的随机 `OPEN_KOUNTER_CLEANUP_SECRET`，构建和运行时使用同一值。省略该变量仍可手动清理。
+- **绑定与恢复**。按[官方 PostgreSQL 快速开始](https://makers.edgeone.link/document/postgresql-quick-start)申请权限、建库，并按[本项目的步骤](#postgresql-存储)绑定和重新部署。恢复中断任务时先核对已有 Fork、项目、数据库绑定和部署记录，避免重复创建、覆盖密钥或重放 SQL。
+
+### 首次部署验证
+
+确认生产部署详情中的迁移成功，打开站点查看登录页。在新克隆的 Fork 根目录用 Node.js 22 运行以下命令，将示例替换为实际的公开 HTTPS 根地址。脚本无需安装依赖或提供管理员凭证。
+
+```bash
+node scripts/verify-makers.mjs https://counter.example.com
+```
+
+如果只有临时签名链接，可通过工具的安全环境变量通道向进程注入完整的 `EDGEONE_DEPLOY_URL`，然后运行不带参数的 `node scripts/verify-makers.mjs`。不要把签名写入命令历史。
+
+无法安全注入或访问需要浏览器会话时，在控制台打开临时链接，通过浏览器网络面板核对登录页发出的两个状态请求，再在同一站点打开下表中的计数查询地址。未能验证的项目应标记为待确认。
+
+| 检查项 | 预期结果 |
+|---|---|
+| `GET /` | 返回 Open Kounter 管理页 HTML |
+| `POST /api/auth` | 发送 `{"action":"get_status"}`，`data.hasAdminToken` 和 `data.initialized` 都为 `true` |
+| `POST /api/passkey` | 同样发送 `{"action":"get_status"}`，首次绑定设备前 `data.enabled` 为 `false`、`data.count` 为 `0` |
+| `GET /api/counter?target=__open_kounter_probe__` | 返回同名 `data.target`，全新实例的 `data.time` 为 `0` |
+
+三个 API 均须返回 HTTP 200、JSON 且 `code: 0`。脚本全部通过时输出 `"ok":true` 并以 0 退出。失败时按 `checks` 核对访问权限、生产环境变量和迁移记录。已绑定 Passkey 或未预设 `ADMIN_TOKEN` 的旧站不符合这组新站条件，请勿为通过检查重置数据。
+
+首次登录由本人完成。长期接入网站请使用无需签名即可访问的 HTTPS 根地址作为 `server_url`，不要把临时链接写进网站配置。绑定自定义域名后再检查 [Passkey 配置](#passkey-配置)。
 
 ## Git Clone + CLI
 
@@ -92,7 +158,7 @@ Open Kounter 使用 **Makers PostgreSQL** 作为唯一数据源，将计数、�
 
 ## 初始化与登录
 
-部署完成后访问项目网址：未预设 `ADMIN_TOKEN` 时，按页面提示创建管理员 Token；已预设时，使用该 Token 登录。Token 登录成功后，可在后台「系统设置与维护 → Passkey 通行密钥」中绑定多台设备或硬件安全密钥。
+建议在绑定生产库前预设 `ADMIN_TOKEN`，部署后直接用保存的 Token 登录。未预设时，首位访问者可以在登录页设置管理员 Token，请在开放访问前自行完成初始化。Token 登录成功后，可在后台「系统设置与维护 → Passkey 通行密钥」中绑定多台设备或硬件安全密钥。
 
 | 登录方式 | 何时显示 | 使用方式 |
 |---|---|---|

@@ -60,6 +60,7 @@
 
 ## Git、CNB 部署与验证门禁
 
+- **Agent 部署**：用户要求新建 Open Kounter 实例并开启 Git 自动部署时，按 [用 Agent 部署](docs/deployment.md#用-agent-部署) 导入用户自己的 Fork。不要套用旧 Pages 直接上传流程，禁止读取或打印 CLI 凭证缓存。绑定生产库后重新部署同一项目，使用 `scripts/verify-makers.mjs` 做首次只读验证。
 - **仓库与提交**：CNB（`origin`）为主仓库，GitHub 仅为 `main` 单向镜像，**禁止直接推送 GitHub 或强推覆盖**。提交遵循 `<type>(<scope>): <中文说明>`（如 `feat(dashboard): ...`、`fix(counter): ...`、`style(frontend): ...`、`docs: ...`、`test: ...`）。
 - **CNB 手动部署按钮**：`.cnb/web_trigger.yml` 与 `.cnb.yml` 的 `main.web_trigger_deploy_makers` 独立于维护者推送流程；`scripts/deploy-makers.mjs` 须以无 shell 参数数组调用 CLI 并脱敏 Token，测试仅用假 CLI；修改两份 YAML 后使用 `cnb-pipeline` 校验。
 - **提交前门禁**：必须通过 `npm test` 与 `npm run build`（无新增警告）；涉及 Makers 路由、定时或数据库迁移打包变更时补充验证 `npm run build:makers`。

@@ -27,6 +27,7 @@ CNB 的 `main` 推送会触发 GitHub 镜像同步与生产部署。镜像只同
 | [tests/](../tests/) | 认证、存储、前端请求及部署脚本回归 |
 | [scripts/build-makers-manifest.mjs](../scripts/build-makers-manifest.mjs) | 生成私有函数路由、定时任务配置并打包待执行 PostgreSQL 迁移 |
 | [scripts/deploy-makers.mjs](../scripts/deploy-makers.mjs) | CNB 部署参数校验、Token 脱敏与 CLI 调用 |
+| [scripts/verify-makers.mjs](../scripts/verify-makers.mjs) | [首次部署验证](deployment.md#首次部署验证)，只读检查首页、管理员配置、Passkey 与计数接口 |
 | [edgeone.json](../edgeone.json) / [vite.config.js](../vite.config.js) / [package.json](../package.json) | 平台、前端构建配置与项目依赖 |
 | [other/](../other/) | README 界面截图 |
 
