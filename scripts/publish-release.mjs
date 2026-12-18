@@ -1,12 +1,12 @@
 import { fileURLToPath } from 'node:url'
 import { releaseInfo } from './publish-image.mjs'
 
-function api(base, token, request) {
+function api(base, token, accept, request) {
   if (!token) throw new Error(`缺少 ${new URL(base).hostname} 发布凭据`)
   return async (path, method = 'GET', data, optional = false) => {
     const response = await request(base + path, {
       method, redirect: 'error', signal: AbortSignal.timeout(30000),
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { Accept: accept, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(data)
     })
     if (optional && response.status === 404) return null
@@ -19,7 +19,7 @@ export async function publishRelease(target, env, request = fetch) {
   const { tag, image, prerelease } = releaseInfo(env)
   const { CNB_REPO_SLUG_LOWERCASE: repo, CNB_COMMIT: sha } = env
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('缺少有效的 CNB_COMMIT')
-  const cnb = api(`https://api.cnb.cool/${repo}/-/releases`, env.CNB_TOKEN, request)
+  const cnb = api(`https://api.cnb.cool/${repo}/-/releases`, env.CNB_TOKEN, 'application/vnd.cnb.api+json', request)
   const source = await cnb('/tags/' + tag, 'GET', undefined, true)
   if (source && (source.draft || source.tag_name !== tag)) throw new Error('CNB 版本未公开或标签不匹配')
 
@@ -37,7 +37,7 @@ export async function publishRelease(target, env, request = fetch) {
   if (target !== 'github' || repo !== 'mintimate/tool-forge/open-kounter' || !source) {
     throw new Error('仅允许从主仓库同步已发布的 CNB Release')
   }
-  const github = api('https://api.github.com/repos/Mintimate/open-kounter', env.GIT_ACCESS_TOKEN, request)
+  const github = api('https://api.github.com/repos/Mintimate/open-kounter', env.GIT_ACCESS_TOKEN, 'application/vnd.github+json', request)
   const comparison = await github(`/compare/${sha}...main`)
   if (!['identical', 'ahead'].includes(comparison.status)) throw new Error('请先将该提交同步到 GitHub main')
 

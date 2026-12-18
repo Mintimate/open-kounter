@@ -89,7 +89,9 @@ function mockApi(responses) {
   const calls = []
   const request = async (url, options) => {
     const { hostname, pathname } = new URL(url)
-    const token = hostname === 'api.cnb.cool' ? releaseEnv.CNB_TOKEN : releaseEnv.GIT_ACCESS_TOKEN
+    const cnb = hostname === 'api.cnb.cool'
+    const token = cnb ? releaseEnv.CNB_TOKEN : releaseEnv.GIT_ACCESS_TOKEN
+    assert.equal(options.headers.Accept, cnb ? 'application/vnd.cnb.api+json' : 'application/vnd.github+json')
     assert.equal(options.headers.Authorization, 'Bearer ' + token)
     calls.push({ pathname, method: options.method, data: options.body && JSON.parse(options.body) })
     assert.ok(responses.length, 'unexpected request ' + pathname)
@@ -145,4 +147,10 @@ test('forks, API failures, missing main commits and tag conflicts cannot write G
       /主仓库|HTTP 403|GitHub main|其他提交/)
     assert.ok(calls.every(c => c.method === 'GET'))
   }
+})
+
+test('CNB 406 is not treated as a missing release', async () => {
+  const { calls, request } = mockApi([406])
+  await assert.rejects(publishRelease('cnb', releaseEnv, request), /HTTP 406/)
+  assert.deepEqual(calls.map(call => call.method), ['GET'])
 })
