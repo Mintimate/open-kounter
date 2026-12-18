@@ -210,17 +210,7 @@ export async function onRequest(context) {
 
     if (action === 'export_all') {
       const { state } = await requireAuth(request, authStore, env)
-      const document = await getCounters().snapshot()
-      const counters = Object.values(document.items)
-
-      return successResponse(request, {
-        counters: Object.fromEntries(counters.map((item) => [item.target, item])),
-        daily: document.daily,
-        allowedDomains: state.allowedDomains,
-        ignoredTargets: state.ignoredTargets || [],
-        timestamp: Date.now(),
-        version: '3.0'
-      })
+      return successResponse(request, await getCounters().exportBackup(state))
     }
 
     if (action === 'import_all') {
@@ -233,13 +223,8 @@ export async function onRequest(context) {
         ? undefined : normalizeAllowedDomains(body.data.allowedDomains)
       const ignoredTargets = body.data.ignoredTargets === undefined
         ? undefined : normalizeIgnoredTargets(body.data.ignoredTargets)
-      const imported = await getCounters().replace(body.data.counters, body.data.daily)
-      if (allowedDomains !== undefined) {
-        await authStore.setAllowedDomains(allowedDomains)
-      }
-      if (ignoredTargets !== undefined) {
-        await authStore.setIgnoredTargets(ignoredTargets)
-      }
+      const imported = await getCounters().importBackup(body.data.counters, body.data.daily,
+        { allowedDomains, ignoredTargets }, authStore)
 
       return successResponse(request, { imported })
     }
