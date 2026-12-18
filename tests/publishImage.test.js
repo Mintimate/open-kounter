@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { parse } from 'yaml'
+import { publishRelease } from '../scripts/publish-release.mjs'
 import { imageBuildArgs } from '../scripts/publish-image.mjs'
 
 const readConfig = file => parse(readFileSync(new URL('../' + file, import.meta.url), 'utf8'))
@@ -16,7 +17,13 @@ test('CNB publishes only on tags after running the tests, separately from main d
   const [release] = config.$.tag_push
   assert.ok(release.services.includes('docker'))
   assert.equal(release.imports, undefined)
-  assert.deepEqual(release.stages.map(s => s.script), ['npm ci && npm test', 'node scripts/publish-image.mjs'])
+  assert.deepEqual(release.stages.map(s => s.script), [
+    'npm ci && npm test', 'node scripts/publish-image.mjs',
+    'node scripts/publish-release.mjs cnb', 'node scripts/publish-release.mjs github'
+  ])
+  assert.ok(release.stages.slice(0, -1).every(stage => !stage.imports))
+  assert.deepEqual(release.stages.at(-1).imports, config.main.push[0].imports)
+  assert.ok(release.stages.at(-1).if.includes(env.CNB_REPO_SLUG_LOWERCASE))
   assert.ok(config.main.push.length && config.main.web_trigger_deploy_makers.length)
   assert.ok(!JSON.stringify(config.main).includes('publish-image'))
 })
@@ -72,5 +79,70 @@ test('each deployment template is a standalone compose.yml with a prebuilt image
       assert.ok(app.environment.DB_PASSWORD_FILE)
       assert.ok(app.volumes.every(v => v.endsWith(':ro')))
     }
+  }
+})
+
+const releaseEnv = { ...env, CNB_COMMIT: 'a'.repeat(40), CNB_TOKEN: 'fake-cnb', GIT_ACCESS_TOKEN: 'fake-gh' }
+const source = { tag_name: env.CNB_BRANCH, name: '版本标题', body: '更新内容', prerelease: true }
+
+function mockApi(responses) {
+  const calls = []
+  const request = async (url, options) => {
+    const { hostname, pathname } = new URL(url)
+    const token = hostname === 'api.cnb.cool' ? releaseEnv.CNB_TOKEN : releaseEnv.GIT_ACCESS_TOKEN
+    assert.equal(options.headers.Authorization, 'Bearer ' + token)
+    calls.push({ pathname, method: options.method, data: options.body && JSON.parse(options.body) })
+    assert.ok(responses.length, 'unexpected request ' + pathname)
+    const value = responses.shift()
+    return typeof value === 'number' ? new Response('', { status: value }) : Response.json(value)
+  }
+  return { calls, request }
+}
+
+test('CNB creates releases with pinned images and preserves existing notes', async () => {
+  for (const tag of ['v1.2.3', 'nightly']) {
+    const { calls, request } = mockApi([404, {}, { ...source, tag_name: tag }])
+    const settings = { ...releaseEnv, CNB_BRANCH: tag, CNB_TAG_MESSAGE: '说明' }
+    await publishRelease('cnb', settings, request)
+    await publishRelease('cnb', settings, request)
+    assert.equal(calls.length, 3)
+    assert.equal(calls[1].pathname, '/' + env.CNB_REPO_SLUG_LOWERCASE + '/-/releases')
+    assert.equal(calls[1].method, 'POST')
+    assert.equal(calls[1].data.body, '说明\n\n`docker pull ' + image + ':' + tag + '`')
+    assert.equal(calls[1].data.prerelease, tag === 'nightly')
+    assert.equal(calls[1].data.make_latest, String(tag !== 'nightly'))
+  }
+})
+
+test('GitHub mirrors CNB at the exact SHA and reconciles existing releases', async () => {
+  for (const action of ['POST', 'PATCH', 'skip']) {
+    const exists = action !== 'POST'
+    const { calls, request } = mockApi([source, { status: 'ahead' },
+      ...(exists ? [{}, { sha: releaseEnv.CNB_COMMIT }, action === 'PATCH' ? { id: 42 } : source] : [404, 404]),
+      {}
+    ])
+    await publishRelease('github', releaseEnv, request)
+    const writes = calls.filter(c => c.method !== 'GET')
+    assert.equal(writes.length, action === 'skip' ? 0 : 1)
+    if (!writes.length) continue
+    const [{ pathname, method, data }] = writes
+    assert.equal(method, action)
+    assert.equal(pathname, '/repos/Mintimate/open-kounter/releases' + (exists ? '/42' : ''))
+    assert.equal(data.target_commitish, exists ? undefined : releaseEnv.CNB_COMMIT)
+    assert.equal(data.body, source.body)
+    assert.equal(data.name, source.name)
+    assert.equal(data.make_latest, 'false')
+    assert.equal(data.prerelease, true)
+  }
+})
+
+test('forks, API failures, missing main commits and tag conflicts cannot write GitHub releases', async () => {
+  for (const responses of [[source], [403], [source, { status: 'behind' }],
+    [source, { status: 'identical' }, {}, { sha: 'b'.repeat(40) }]]) {
+    const fork = responses.length === 1 && responses[0] === source
+    const { calls, request } = mockApi(responses)
+    await assert.rejects(publishRelease('github', fork ? { ...releaseEnv, CNB_REPO_SLUG_LOWERCASE: 'org/fork' } : releaseEnv, request),
+      /主仓库|HTTP 403|GitHub main|其他提交/)
+    assert.ok(calls.every(c => c.method === 'GET'))
   }
 })

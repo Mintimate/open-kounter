@@ -6,9 +6,11 @@
 
 开发和 PR 以 [CNB 主仓库](https://cnb.cool/Mintimate/tool-forge/open-kounter) 为准，[GitHub](https://github.com/Mintimate/open-kounter) 是单向同步的 `main` 分支镜像。维护者本地的 `origin` 应指向 CNB，`main` 跟踪 `origin/main`；GitHub 可保留为 `github` remote 供读取对比。
 
-CNB 的 `main` 推送会触发 GitHub 镜像同步与生产部署。镜像只同步 `main`，不执行强推；若两端分叉，同步应失败并人工整合，避免覆盖 GitHub 独有提交。请勿直接向 GitHub 推送或配置反向同步。[CNB 手动部署按钮](deployment.md#cnb-按钮部署) 使用独立事件。
+CNB 的 `main` 推送会触发 GitHub 镜像同步与生产部署。分支只同步 `main`，不执行强推；若两端分叉，同步应失败并人工整合，避免覆盖 GitHub 独有提交。请勿直接向 GitHub 推送或配置反向同步。[CNB 手动部署按钮](deployment.md#cnb-按钮部署) 使用独立事件。
 
 ## CNB 镜像发布
+
+### 容器镜像
 
 推送 Git Tag 到 CNB 后，[Tag 流水线](../.cnb.yml)先执行 `npm ci && npm test`，通过后调用 [publish-image.mjs](../scripts/publish-image.mjs)，用 Buildx 一次发布 Linux AMD64 和 ARM64 镜像。流水线使用 CNB Docker 服务提供的当前仓库凭据，Fork 的镜像写入 Fork 自己的制品库。普通分支推送不会发布容器镜像。
 
@@ -21,6 +23,16 @@ CNB 的 `main` 推送会触发 GitHub 镜像同步与生产部署。镜像只同
 `latest` 由最近一次成功发布的正式版更新，补发旧正式版也会更新它。首次发布后可运行 `docker buildx imagetools inspect docker.cnb.cool/mintimate/tool-forge/open-kounter:latest` 检查平台清单。构建阶段在构建机原生架构上运行，跨平台复用前端产物与纯 JS 生产依赖。若加入原生扩展，需要改为按目标架构安装。
 
 CNB 参考文档包括[触发规则](https://docs.cnb.cool/zh/build/trigger-rule.html)、[内置变量](https://docs.cnb.cool/zh/build/build-in-env.html)、[构建服务](https://docs.cnb.cool/zh/build/grammar.html#service-docker)和 [Docker 制品库](https://docs.cnb.cool/zh/artifact/docker.html)。
+
+### 同步发布 Release
+
+先推送 `main` 到 CNB 并等待 GitHub 镜像同步成功，再从该分支的提交创建带注释的标签，例如 `git tag -a v1.2.3 -m "本次更新说明"`，然后执行 `git push origin v1.2.3`。无需向 GitHub 推送。
+
+镜像推送成功后，[发布脚本](../scripts/publish-release.mjs) 使用流水线内置的 `CNB_TOKEN`（需要 `repo-code:rw`）创建 CNB Release。已有公开版本保留原文和预发布状态。新版本按上表区分正式版和预发布版，说明优先采用 Release 描述、标签注释、提交标题中的首个可用值，并附上固定版本的镜像拉取命令。
+
+仅主仓库的 GitHub 同步步骤复用 `SyncToGitHub.yml` 中的 `GIT_ACCESS_TOKEN`，需要目标仓库的 Contents 读写权限。脚本将 CNB 的标题、正文和预发布状态同步到 GitHub，缺少标签时由 GitHub Release API 在同一提交上创建。发布物为 CNB 容器镜像，不另传二进制附件。
+
+若 GitHub 的 `main` 尚未包含该提交，等待镜像同步后重跑失败步骤。若同名标签指向其他提交，流水线会停止，请核对两端标签。重跑同步会按 CNB 内容更新已有 GitHub Release，内容一致时跳过。重跑整条流水线也会重新发布镜像，注意旧正式版对 `latest` 的影响。
 
 ## 目录与职责
 

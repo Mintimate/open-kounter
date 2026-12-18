@@ -1,6 +1,6 @@
 $:
   tag_push:
-    - name: 发布 Open Kounter 容器镜像
+    - name: 发布 Open Kounter 容器镜像和版本
       docker:
         image: node:22
       services:
@@ -10,6 +10,13 @@ $:
           script: npm ci && npm test
         - name: 构建并推送 AMD64 和 ARM64 镜像
           script: node scripts/publish-image.mjs
+        - name: 发布 CNB Release
+          script: node scripts/publish-release.mjs cnb
+        - name: 同步 Release 到 GitHub
+          if: 'test "$CNB_REPO_SLUG_LOWERCASE" = "mintimate/tool-forge/open-kounter"'
+          imports:
+            - https://cnb.cool/Mintimate/secret/-/blob/main/SyncToGitHub.yml
+          script: node scripts/publish-release.mjs github
 
 main:
   web_trigger_deploy_makers:
