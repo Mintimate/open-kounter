@@ -28,6 +28,7 @@ dist-ssr
 .env
 .env.*
 !.env.example
+open-kounter-backup-*.json
 
 # EdgeOne
 .edgeone

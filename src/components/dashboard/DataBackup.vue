@@ -165,7 +165,7 @@ const handleFileChange = (event) => {
 
       // Check for LeanCloud format (Array)
       if (Array.isArray(json)) {
-        const counters = {}
+        const counters = Object.create(null)
         let validCount = 0
 
         json.forEach((item) => {
@@ -200,6 +200,10 @@ const handleFileChange = (event) => {
         if (!isBlobSnapshot && json.allowedDomains !== undefined) {
           if (!Array.isArray(json.allowedDomains)) throw new Error('域名白名单 allowedDomains 必须为数组')
           data.allowedDomains = json.allowedDomains
+        }
+        if (!isBlobSnapshot && json.ignoredTargets !== undefined) {
+          if (!Array.isArray(json.ignoredTargets)) throw new Error('忽略路径 ignoredTargets 必须为数组')
+          data.ignoredTargets = json.ignoredTargets
         }
         importData.value = data
       }
@@ -323,10 +327,10 @@ const executeImport = async () => {
     @confirm="executeExport"
   >
     <p class="text-gray-400 text-sm leading-relaxed">
-      您即将导出完整 JSON 备份文件（包含全部计数器、按日趋势及白名单配置）。
+      JSON 备份包含全部计数器、按日趋势、域名白名单和忽略路径。
     </p>
     <div class="mt-4 p-3 surface-subcard text-xs text-gray-400">
-      <p>导出的备份文件可直接用于「导入 JSON」完整恢复。</p>
+      <p>可通过「导入 JSON」恢复统计和规则。备份不含管理员 Token 和通行密钥。</p>
     </div>
   </ConfirmModal>
 
@@ -349,6 +353,8 @@ const executeImport = async () => {
       <p v-if="importData?.allowedDomains?.length">域名白名单将替换为文件中的 {{ importData.allowedDomains.length }} 个来源。</p>
       <p v-else-if="importData?.allowedDomains">文件中的域名白名单为空，导入后将允许所有来源。</p>
       <p v-else>保留当前域名白名单。</p>
+      <p v-if="importData?.ignoredTargets">忽略路径将替换为文件中的 {{ importData.ignoredTargets.length }} 条规则。</p>
+      <p v-else>保留当前忽略路径。</p>
     </div>
   </ConfirmModal>
 </template>

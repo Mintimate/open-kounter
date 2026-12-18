@@ -2,7 +2,7 @@ const LEDGER = 'open_kounter_schema_migrations'
 const MAKERS_DATABASE_HOST = /^makers-[a-z0-9]+(?:-[a-z0-9]+)*\.(?:ap-guangzhou|ap-singapore)\.pg\.edgeone\.site$/
 export const MIGRATION_NAME = /^\d{3}-[a-z0-9]+(?:-[a-z0-9]+)*\.sql$/
 
-function historyUrl(raw) {
+export function makersDatabaseUrl(raw) {
   let url
   try {
     url = new URL(raw)
@@ -13,6 +13,11 @@ function historyUrl(raw) {
       || !MAKERS_DATABASE_HOST.test(url.hostname) || !/^\/(?:rest\/v1\/?)?$/.test(url.pathname)) {
     throw new Error('Invalid Makers PostgreSQL Data API URL')
   }
+  return url
+}
+
+function historyUrl(raw) {
+  const url = makersDatabaseUrl(raw)
   url.pathname = '/rest/v1/' + LEDGER
   url.search = '?select=name,sha256&order=name.asc&limit=200'
   return url
