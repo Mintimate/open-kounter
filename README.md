@@ -6,7 +6,7 @@
 
 <p align="center">
   开源、自托管的网站 PV / UV 计数器<br>
-  基于 EdgeOne Makers / Cloud Functions 与 PostgreSQL，可替代 LeanCloud 访客统计
+  支持 Docker（MySQL / PostgreSQL）和 EdgeOne Makers，可替代 LeanCloud 访客统计
 </p>
 
 <p align="center">
@@ -42,7 +42,26 @@ UV 由接入端按浏览器本地记录去重，不代表跨设备独立用户�
 
 ## 快速开始
 
-本版使用 **Makers PostgreSQL** 作为唯一数据源。新用户可以把[部署提示词](docs/deployment.md#用-agent-部署)复制给 Codex、WorkBuddy 等 Agent，让它导入你的 GitHub Fork、绑定数据库并验证部署。手动部署可选下方三种方式。
+### Docker 自托管
+
+在空目录中将所选模板保存为 `compose.yml`。内置数据库会自动创建账号和密码。使用[外置数据库](docs/deployment.md#外置数据库)时，填写连接信息后仅启动应用。
+
+| 部署方式 | 模板 | 需要修改 |
+|---|---|---|
+| 内置 PostgreSQL 17（默认） | [compose.yml](compose.yml) | 无 |
+| 内置 MySQL 8.4 | [compose.mysql.yml](compose.mysql.yml) | 无 |
+| 外置 PostgreSQL | [compose.external.yml](compose.external.yml) | 保留 `DB_TYPE: postgres`，按需调整 `DB_PORT: "5432"` |
+| 外置 MySQL 8.0.17+ | [compose.external.yml](compose.external.yml) | 改为 `DB_TYPE: mysql`，通常设置 `DB_PORT: "3306"` |
+
+```sh
+docker compose up -d
+```
+
+打开 [http://localhost:8080](http://localhost:8080)，按提示设置管理员 Token。默认仅监听本机，请在开放公网访问前完成初始化。详见[外接数据库与 HTTPS 配置](docs/deployment.md#docker-自托管)及[迁移与备份](docs/maintenance.md#迁移到-docker)。
+
+### EdgeOne Makers
+
+Makers 版使用绑定的 PostgreSQL。可把[部署提示词](docs/deployment.md#用-agent-部署)复制给 Codex、WorkBuddy 等 Agent，让它导入你的 GitHub Fork、绑定数据库并验证部署。手动部署可选下方三种方式。
 
 > **已有 Blob 实例请先备份。** 可在旧版 Open Kounter 后台点击「导出 JSON」，也可在 EdgeOne（EO）控制台从旧项目的 Blob 存储下载 `system/counters.json`（v2.1）。两种文件都能在新版后台通过「导入 JSON」恢复统计。后台导出的备份还包含域名白名单。选用 EO 快照时，请另行保存原白名单。跟随 `main` 自动部署的项目，请在新版触发部署前完成备份。[从 Blob 版升级](docs/deployment.md#从-blob-版升级)
 

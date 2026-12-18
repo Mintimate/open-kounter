@@ -1,0 +1,6 @@
+# Development only. Never tag a local build with the published image name.
+services:
+  app:
+    image: !reset null
+    build: .
+    pull_policy: never

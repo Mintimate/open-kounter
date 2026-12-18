@@ -1,0 +1,58 @@
+# 保存为 compose.yml，运行 docker compose up -d，首次访问 http://localhost:8080 设置管理员 Token。
+services:
+  app:
+    image: ${OPEN_KOUNTER_IMAGE:-docker.cnb.cool/mintimate/tool-forge/open-kounter:latest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    environment:
+      PASSKEY_ORIGIN: ${PASSKEY_ORIGIN:-http://localhost:${APP_PORT:-8080}}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      OPEN_KOUNTER_CLEANUP_SECRET: ${OPEN_KOUNTER_CLEANUP_SECRET:-}
+      # 外接 PostgreSQL 或 MySQL 时，从 DB_TYPE 到文件末尾替换为外置模板中的连接参数。
+      DB_TYPE: postgres
+      DB_HOST: db
+      DB_NAME: ${DB_NAME:-open_kounter}
+      DB_USER: kounter
+      DB_PASSWORD_FILE: /run/kounter/password
+    volumes:
+      - postgres-access:/run/kounter:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-open_kounter}
+    # 只向应用共享普通账号的密码。管理员可在数据库容器内用 psql 管理。
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ ! -s /run/kounter/password ]; then
+          test ! -s "$$PGDATA/PG_VERSION" || { echo "Missing postgres-access volume" >&2; exit 1; }
+          (umask 077; cat /proc/sys/kernel/random/uuid > /run/kounter/password)
+        fi
+        chmod 0400 /run/kounter/password
+        chown 1000 /run/kounter/password
+        export POSTGRES_PASSWORD="$$(cat /proc/sys/kernel/random/uuid)"
+        export APP_PASSWORD="$$(cat /run/kounter/password)"
+        cat > /docker-entrypoint-initdb.d/10-kounter.sql <<'SQL'
+        \getenv password APP_PASSWORD
+        CREATE ROLE kounter LOGIN PASSWORD :'password';
+        GRANT USAGE, CREATE ON SCHEMA public TO kounter;
+        SQL
+        exec docker-entrypoint.sh postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - postgres-access:/run/kounter
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
+volumes:
+  postgres-data:
+  postgres-access:

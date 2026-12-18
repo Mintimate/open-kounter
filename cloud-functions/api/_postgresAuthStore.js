@@ -1,4 +1,4 @@
-import { createPostgresRpc } from './_postgresRpc.js'
+import { createPostgresRpc, SQL_DATABASE } from './_postgresRpc.js'
 
 const EPHEMERAL_KINDS = new Set(['passkey_challenge', 'passkey_management'])
 
@@ -49,7 +49,7 @@ export function createPostgresAuthStore(env) {
   const rpc = (...args) => (rpcClient ??= createPostgresRpc(env, 'open_kounter_auth_v1'))(...args)
 
   return {
-    mode: 'postgresql',
+    mode: env?.[SQL_DATABASE]?.type ?? 'postgresql',
 
     async getState() {
       const raw = await rpc('get_state')

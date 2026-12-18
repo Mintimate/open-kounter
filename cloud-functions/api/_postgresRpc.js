@@ -1,8 +1,11 @@
 export const PG_SCHEMA_NOT_INITIALIZED = 'PostgreSQL schema is not initialized'
+// Only the Node host can inject this transport. Makers bindings are strings.
+export const SQL_DATABASE = Symbol('open-kounter.sql')
 
 const MISSING_SCHEMA_CODES = new Set(['PGRST202', '42P01', '42883'])
 
 export function createPostgresRpc(env, functionName) {
+  if (env?.[SQL_DATABASE]) return (op, payload) => env[SQL_DATABASE].rpc(functionName, op, payload)
   const secret = env?.MY_PG_SECRET_KEY
   if (!env?.MY_PG_URL || typeof secret !== 'string' || !secret.trim()) {
     throw new Error('PostgreSQL configuration is incomplete')

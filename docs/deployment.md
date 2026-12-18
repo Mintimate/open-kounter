@@ -6,13 +6,90 @@
 
 | 方式 | 操作入口 |
 |---|---|
+| [Docker 自托管](#docker-自托管) | 内置或外置 PostgreSQL、MySQL |
 | [Git Clone + CLI](#git-clone--cli) | 将仓库克隆到本地，通过 EdgeOne CLI 登录、构建和部署 |
 | [CNB Fork 后点击部署按钮](#cnb-按钮部署) | 在 CNB 上 Fork 仓库，在自己的仓库中填写 Token 与项目名并启动流水线 |
 | [EdgeOne Makers 一键部署按钮](#edgeone-makers-按钮部署) | 点击部署按钮，在 Makers 控制台导入 GitHub 仓库并部署 |
 
-所有方式都使用 Makers PostgreSQL 作为唯一数据源。建议在首次绑定数据库前[预设管理员 Token](#初始化与登录)，再按[绑定与重新部署步骤](#postgresql-存储)完成建表。
+Makers 的三种部署方式都使用绑定的 PostgreSQL。建议在首次绑定数据库前[预设管理员 Token](#初始化与登录)，再按[绑定与重新部署步骤](#postgresql-存储)完成建表。
 
 > **已有 Blob 实例请在部署前备份。** 本次升级移除了 Blob 存储支持。可从旧版 Open Kounter 后台导出 JSON，也可从 EdgeOne（EO）控制台下载 Blob 统计快照。若生产环境跟随 `main` 自动部署，请在新版触发部署前保存文件。[从 Blob 版升级](#从-blob-版升级)
+
+## Docker 自托管
+
+准备 Docker Compose v2。在空目录创建 **一个** `compose.yml`，按下表选择一份完整模板。所有模板都从 CNB 拉取 Linux AMD64 / ARM64 镜像，不依赖仓库中的其他文件。
+
+| 选择 | 复制为 `compose.yml` | 运行的服务 |
+|---|---|---|
+| 内置 PostgreSQL 17（默认） | [compose.yml](../compose.yml)，可原样使用 | 应用和 PostgreSQL |
+| 内置 MySQL 8.4 | [compose.mysql.yml](../compose.mysql.yml)，可原样使用 | 应用和 MySQL |
+| 外置 PostgreSQL | [compose.external.yml](../compose.external.yml)，填写 PostgreSQL 连接参数 | 仅应用 |
+| 外置 MySQL 8.0.17+ | [compose.external.yml](../compose.external.yml)，填写 MySQL 连接参数 | 仅应用 |
+
+在该目录执行以下命令。
+
+```sh
+docker compose up -d
+```
+
+首次启动需要拉取镜像和建表。用 `docker compose ps` 查看健康状态。打开 [http://localhost:8080](http://localhost:8080)，在初始化页面设置并保存管理员 Token。若预设了 `ADMIN_TOKEN` 则直接登录。首次启动无需创建 `.env`，也无需手动执行 SQL。
+
+### 外置数据库
+
+外置 PostgreSQL 和 MySQL 共用 [compose.external.yml](../compose.external.yml)。在 `services.app.environment` 中选择对应的连接配置，填写实际地址、端口、库名、账号和密码。若从默认模板改为外置库，请将 `DB_TYPE` 这一行到文件末尾全部替换为以下任一片段，保持缩进。
+
+**PostgreSQL**
+
+```yaml
+      DB_TYPE: postgres
+      DB_HOST: postgres.example.com
+      DB_PORT: "5432"
+      DB_NAME: open_kounter
+      DB_USER: kounter
+      DB_PASSWORD: ""  # 填写实际密码
+      DB_TLS: "true"
+```
+
+**MySQL**
+
+```yaml
+      DB_TYPE: mysql
+      DB_HOST: mysql.example.com
+      DB_PORT: "3306"
+      DB_NAME: open_kounter
+      DB_USER: kounter
+      DB_PASSWORD: ""  # 填写实际密码
+      DB_TLS: "true"
+```
+
+- 使用容器能访问的地址，容器中的 `localhost` 指向应用容器自身。确认数据库允许应用主机连接。示例启用 TLS 并验证服务器证书。使用不支持 TLS 的本机隔离网络时可显式设为 `"false"`。
+- 使用专用空库，授予应用账号建表、建索引和读写权限。PostgreSQL 还需 public schema 的 USAGE 和 CREATE。应用启动后自动维护 `ok_*` 表。Makers HTTPS Data API URL 不能作为 PostgreSQL 主机名，已有数据按[迁移说明](maintenance.md#迁移到-docker)转移。
+- MySQL 使用 InnoDB 和 utf8mb4。建表依赖 [MySQL 8.0.17 引入的 `utf8mb4_0900_bin`](https://dev.mysql.com/doc/relnotes/mysql/8.0/en/news-8-0-17.html) 排序规则，已在 MySQL 8.0.46 和 8.4 上验证。
+- 配置文件中的密码若含 `$`，请用 `$$` 表示字面量。妥善保管含凭据的文件，勿提交到版本库或分享完整的 `docker compose config` 输出。
+
+### 自托管配置
+
+默认镜像为 `docker.cnb.cool/mintimate/tool-forge/open-kounter:latest`，首次正式版 Tag 成功发布后可用。生产环境可将 `image` 改成带已发布版本标签的完整地址。使用 Fork 时改为其 CNB 制品路径。以下设置均可直接在 `compose.yml` 中修改。
+
+| 设置 | 说明 |
+|---|---|
+| `ports` | 默认 `127.0.0.1:8080:8080`，仅监听宿主机回环地址。要更换端口，修改中间的 8080 并相应调整 Origin |
+| `ADMIN_TOKEN` | 可选。留空时首次通过网页初始化，已初始化的实例使用数据库中的 Token。预设值优先于数据库值 |
+| `PASSKEY_ORIGIN` | 默认 `http://localhost:8080`。使用自有域名时改为实际 HTTPS Origin，例如 `https://counter.example.com`，不含路径 |
+| `PASSKEY_RP_ID`、`PASSKEY_RP_NAME` | 可在应用环境中添加，默认使用 Origin 主机名和 Open Kounter |
+| `OPEN_KOUNTER_CLEANUP_SECRET` | 可选，设置至少 32 字符的随机密钥以启用[每日清理](maintenance.md#docker-定时清理)。留空时仍可手动清理 |
+| `DB_PASSWORD_FILE` | 内置库自动生成密码，应用以只读方式挂载普通账号的密码卷。不可与 `DB_PASSWORD` 同时设置 |
+
+**开放公网之前**，先在本机完成管理员初始化或预设管理员 Token。通过 HTTPS 反向代理将请求转发至应用端口，保留请求路径和 Authorization，关闭动态计数与认证接口的缓存。通过 `curl -fsS http://127.0.0.1:8080/healthz` 检查应用和数据库，成功返回 HTTP 200 和空正文。
+
+升级前先备份，保留部署目录名、配置和所有命名卷。在原目录执行以下命令。若固定了版本，先更新 `image`。
+
+```sh
+docker compose pull app
+docker compose up -d
+```
+
+切换数据库需要单独[迁移统计](maintenance.md#迁移到-docker)。只更换模板不会复制旧数据。
 
 ## 用 Agent 部署
 
@@ -134,7 +211,7 @@ manifest 生成器适配本仓库的静态 JavaScript 函数入口和 SPA。新�
 
 ## PostgreSQL 存储
 
-Open Kounter 使用 **Makers PostgreSQL** 作为唯一数据源，将计数、近 30 天按日趋势、管理员配置、Passkey 用户与设备凭证、短期凭据及其消费状态全部保存在关系表中。Cloud Functions 通过服务端 HTTPS Data API 调用数据库事务 RPC。
+Makers 部署使用 **Makers PostgreSQL**，将计数、近 30 天按日趋势、管理员配置、Passkey 用户与设备凭证、短期凭据及其消费状态全部保存在关系表中。Cloud Functions 通过服务端 HTTPS Data API 调用数据库事务 RPC。
 
 1. **创建项目。** 通过上文任一入口在 Makers 中创建 Open Kounter 项目。如果首次构建已启动，可以等项目出现在控制台后继续绑定。此时构建脚本可以打包迁移文件，登录和计数功能要等数据库建表后才能使用。
 2. **绑定数据库。** 在同一工作空间的「PostgreSQL」页面，创建或选择一个专用于 Open Kounter 的空库，绑定到刚创建的项目，选择生产环境。变量前缀保留默认的 `MY_PG`，平台会向所选环境注入 `MY_PG_URL` 和 `MY_PG_SECRET_KEY`。[Makers 存储说明](https://edgeone.ai/zh/document/210063123181080576)
@@ -145,7 +222,7 @@ Open Kounter 使用 **Makers PostgreSQL** 作为唯一数据源，将计数、�
 
 ## 从 Blob 版升级
 
-当前版本已经全面升级为 PostgreSQL，旧 Blob 中的统计需要通过 JSON 备份迁入。
+Makers 版已经升级为 PostgreSQL，旧 Blob 中的统计需要通过 JSON 备份迁入。
 
 1. **升级前保存备份。** 任选下列一种方式，确认文件已下载到本地。跟随 `main` 自动部署的项目，请在新版触发部署前完成此步。在线站点可在保存最终备份前暂停上报，避免后续计数继续写入旧库。
 
@@ -178,6 +255,8 @@ Passkey 默认使用服务端 `request.url` 的 Origin 和 hostname，不信任�
 登录网络请求超时为 15 秒，支持卸载取消。已保存 Token 的校验遇到网络故障、服务器错误或无效响应时，保留本地 Token、保持未认证状态并提供重试；只有明确的认证失效响应才清除 Token。
 
 ## 环境变量
+
+下表适用于 EdgeOne Makers。Docker 版见[自托管配置](#自托管配置)。
 
 | 变量名 | 必需 | 说明 |
 |---|---|---|

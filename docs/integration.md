@@ -8,6 +8,10 @@
 
 [客户端适配器](../client/adapter.js) 提供兼容 LeanCloud `AV.Counter` 的接口。UV 去重与请求行为见下文。
 
+### 切换到 Docker
+
+若沿用原域名和 `/api` 路径，已有网站可继续使用原接入地址。换域名时更新管理后台公开 Origin 与站点配置中的 API 地址，并检查来源白名单及忽略路径。先[迁移统计数据](maintenance.md#迁移到-docker)再切换流量。递增请求超时后不要自动向另一个后端重发。
+
 ## 安装 AI Skill
 
 本仓库提供 `migrate-to-open-kounter` Skill，可帮助 AI 检查网站中的 LeanCloud 计数逻辑，并自动适配到用户已经部署的 Open Kounter。

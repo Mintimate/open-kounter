@@ -12,6 +12,7 @@ import { postgresSetupHint } from './utils/postgresSetupHint.js'
 
 const route = useRoute()
 const router = useRouter()
+const isSelfHosted = import.meta.env.MODE === 'selfhost'
 
 const token = ref(localStorage.getItem('open_kounter_token') || '')
 const isLoggedIn = ref(false)
@@ -193,7 +194,7 @@ onBeforeUnmount(() => {
               <a href="https://www.mintimate.cn" target="_blank" rel="noopener noreferrer" class="font-medium text-gray-400 hover:text-primary transition-colors">Mintimate</a>
             </span>
             <span class="text-dark-600" aria-hidden="true">·</span>
-            <span>Powered by EdgeOne Makers</span>
+            <span>{{ isSelfHosted ? 'Self-hosted' : 'Powered by EdgeOne Makers' }}</span>
           </div>
 
           <div class="flex items-center gap-2">

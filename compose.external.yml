@@ -1,0 +1,18 @@
+# 外置 PostgreSQL 或 MySQL。填写连接参数，保存为 compose.yml，运行 docker compose up -d。
+services:
+  app:
+    image: ${OPEN_KOUNTER_IMAGE:-docker.cnb.cool/mintimate/tool-forge/open-kounter:latest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    environment:
+      PASSKEY_ORIGIN: ${PASSKEY_ORIGIN:-http://localhost:${APP_PORT:-8080}}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      OPEN_KOUNTER_CLEANUP_SECRET: ${OPEN_KOUNTER_CLEANUP_SECRET:-}
+      DB_TYPE: postgres  # PostgreSQL 用 postgres，MySQL 8.0.17+ 用 mysql
+      DB_HOST: postgres.example.com
+      DB_PORT: "5432"  # MySQL 默认端口为 "3306"
+      DB_NAME: open_kounter
+      DB_USER: kounter
+      DB_PASSWORD: ""  # 填入外部数据库密码，密码中的 $ 写成 $$
+      DB_TLS: "true"

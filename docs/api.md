@@ -2,14 +2,15 @@
 
 [返回首页](../README.md) · [部署与配置](deployment.md) · [维护与升级](maintenance.md)
 
-主 API 基础路径为 `/api`，旧版 KV 只读迁移出口为 `/legacy-api/migrate`。除 `OPTIONS` 预检返回 `204`、OIDC 浏览器跳转返回 `302` 外，其余接口统一返回 HTTP `200` 的 JSON，通过业务码区分结果：`code: 0` 表示成功、`1000` 表示失败、`1404` 表示目标不存在，调用方须检查业务 `code`。
+主 API 基础路径为 `/api`，`OPTIONS` 预检返回 `204`。除徽章外，业务接口正常处理后返回 HTTP `200` 的 JSON，通过业务码区分结果：`code: 0` 表示成功、`1000` 表示失败、`1404` 表示目标不存在，调用方须检查业务 `code`。
 
-计数、配置、认证和旧 KV 导入使用 `OPEN_KOUNTER_STORAGE` 选定的后端。PostgreSQL 模式的数据库错误通过失败业务码返回。递增请求遇到不确定结果时须先核对数据。[存储配置](deployment.md#postgresql-存储)
+[Docker 自托管](deployment.md#docker-自托管)使用 MySQL 或 PostgreSQL，[Makers](deployment.md#postgresql-存储)使用绑定的 PostgreSQL。递增请求遇到不确定结果时须先核对数据，避免重复计数。
+
+Docker 额外提供只读 `GET /healthz`，数据库状态查询成功返回 HTTP 200，失败返回 503，无响应正文。应用请求体上限为 16 MiB，清理接口为 1024 字节，超限返回 HTTP 413。
 
 **参数与防覆盖约束**：
 - **Target Key**：读取、递增、设置、删除及导入统一要求非空且非纯空白字符串，长度 `≤ 2048`，合法键值原样保留。
 - **计数值**：必须为非负安全整数（`0` ～ `Number.MAX_SAFE_INTEGER`，或纯数字字符串）；负数、小数、混合文本及溢出值均直接拒绝且不落盘。
-- **Blob 首次写入保护**：首次创建计数或系统状态文档时若检测到存储层已存在同名对象，接口会返回 `code: 1000` 并拦截写入，防止瞬态读取未命中覆盖已有数据，详见 [首次写入与瞬态 404 防护](blob-concurrency.md#首次写入与瞬态-404-防护)。
 
 ## 公开接口 (无需认证)
 
@@ -173,7 +174,7 @@
 
 - **URL**: `POST /api/counter`
 - **Body**: `{ "action": "export_all" }`
-- **响应**: 包含所有计数器数据（`counters`）、按日趋势桶（`daily`）和域名白名单配置（`allowedDomains`）的 JSON 对象。管理后台同时支持基于该响应在浏览器端导出 UTF-8 CSV 报表。
+- **响应**: 包含所有计数器数据（`counters`）、按日趋势桶（`daily`）、域名白名单（`allowedDomains`）和忽略路径（`ignoredTargets`）的 JSON 对象。管理后台同时支持基于该响应在浏览器端导出 UTF-8 CSV 报表。
 
 ### 6. 导入数据
 
@@ -199,7 +200,7 @@
   }
   ```
 
-**导入校验**：`data.counters` 必须为对象（允许 `{}` 清空）；Key 与计数值遵循上述共同规则，记录形式使用 `time`，可选时间戳 `created_at` / `updated_at` 为非负安全整数。可选 `data.daily` 缺省时置为空对象（兼容旧版无 `daily` 备份），提供时校验 `YYYY-MM-DD` 有效日期及非负安全整数并保留最近 30 天。可选 `allowedDomains` 与白名单配置接口使用相同校验及规范化。Blob 在文档锁内替换计数和日桶，PostgreSQL 在一个数据库事务内替换两张表，均先校验再写入。域名白名单随后单独更新；若该步失败，应分别回读计数和配置。后台 JSON 备份与 CSV 均不包含 Passkey、OIDC 和会话数据。
+**导入校验**：`data.counters` 必须为对象（允许 `{}` 清空）；Key 与计数值遵循上述共同规则，记录形式使用 `time`，可选时间戳 `created_at` / `updated_at` 为非负安全整数。可选 `data.daily` 缺省时置为空对象（兼容旧版无 `daily` 备份），提供时校验 `YYYY-MM-DD` 有效日期及非负安全整数并保留最近 30 天。可选 `allowedDomains` 与白名单配置接口使用相同校验及规范化。可选 `ignoredTargets` 采用配置接口的规则校验。Docker 版在同一事务内替换计数、日桶与所提供的配置。Makers 版在一个事务内替换计数与日桶，随后单独更新所提供的配置。若该步失败，应分别回读计数和配置。后台 JSON 备份与 CSV 均不包含管理员 Token、Passkey 和会话数据。
 
 ### 7. 配置域名白名单与忽略路径
 
@@ -248,7 +249,7 @@
 
 ## Passkey Challenge 生命周期与清理
 
-- **多流程并行隔离**：每次注册、登录或管理验证都创建有效期 5 分钟且 ID 独立的 Challenge。注册 Challenge 仅保存管理员 Token 的摘要，用户记录不保存管理员 Token。PostgreSQL 事务与行锁保护凭证列表和签名计数器更新，同一管理员并行注册的多个设备可以共存。
+- **多流程并行隔离**：每次注册、登录或管理验证都创建有效期 5 分钟且 ID 独立的 Challenge。注册 Challenge 仅保存管理员 Token 的摘要，用户记录不保存管理员 Token。数据库事务与行锁保护凭证列表和签名计数器更新，同一管理员并行注册的多个设备可以共存。
 - **前端主动取消**：当用户取消弹窗、认证失败、卸载组件或离开页面（`pagehide`）时，前端会调用 `POST /api/passkey`（`{ "action": "cancelChallenge", "data": { "challengeId": "<本次 ID>" } }`，5 秒独立超时 + `keepalive`）尽力清理本次 Challenge。取消未过期 Challenge 仍保留防重放消费回执，不影响其他并行流程。
 
 ### 回收过期 Challenge
@@ -256,7 +257,7 @@
 - **URL**：`POST /api/maintenance/challenges`
 - **鉴权方式（二选一）**：
   - **管理员手动调用**：携带 `Authorization: Bearer <管理员 Token>`，Body 传 `{}`（只要带 `Authorization` 头即严格走管理员鉴权，不回退定时凭证）。
-  - **原生定时调用**：不带 `Authorization` 头，请求体传入构建期派生的 `{ "cleanupToken": "<清理专用凭证>" }`（按原始字节流限制 `≤ 1024` 字节，兼容 Makers 运行时包装行为）。专用凭证仅限该端点可用。
+  - **定时调用**：不带 `Authorization` 头，请求体传入由清理密钥派生的 `{ "cleanupToken": "<清理专用凭证>" }`（按原始字节流限制 `≤ 1024` 字节，兼容 Makers 运行时包装行为）。专用凭证仅限该端点可用。
 - **响应示例**：`{ "code": 0, "data": { "scanned": 100, "deleted": 80, "skipped": 20, "failed": 0, "hasMore": true } }`
 
 | 字段 | 含义 |
@@ -267,4 +268,4 @@
 | `failed` | 失败的条目数 |
 | `hasMore` | 是否仍有剩余条目待扫描；为 `true` 时可继续调用同一接口续扫 |
 
-PostgreSQL 事务对 `open_kounter_ephemeral_tokens` 中已过期至少 60 秒的未消费 Challenge 分批加行锁回收（每批最多 100 条），保留已消费凭据的记录。详见 [Makers 原生定时任务](maintenance.md#makers-原生定时任务)。
+数据库事务对已过期至少 60 秒的未消费 Challenge 分批加行锁回收（每批最多 100 条），保留已消费凭据的记录。详见 [Docker 定时清理](maintenance.md#docker-定时清理)和 [Makers 原生定时任务](maintenance.md#makers-原生定时任务)。

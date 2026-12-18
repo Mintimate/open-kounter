@@ -7,7 +7,7 @@ import {
   validateDailyImport,
   validateDeleteTargets
 } from './_counterValidation.js'
-import { createPostgresRpc } from './_postgresRpc.js'
+import { createPostgresRpc, SQL_DATABASE } from './_postgresRpc.js'
 
 function encodeTarget(target) {
   return Buffer.from(validateCounterTarget(target), 'utf16le').toString('hex')
@@ -82,11 +82,12 @@ export function createPostgresCounters(env) {
       checkResponse(Object.keys(daily).length === Object.keys(data.daily).length)
       return { items, daily }
     },
-    async replace(counters, daily, { onlyIfEmpty = false } = {}) {
+    async replace(counters, daily, { onlyIfEmpty = false, allowedDomains, ignoredTargets } = {}) {
       const items = validateCounterImport(counters)
       const records = Object.values(items).map(({ target, time, created_at, updated_at }) =>
         ({ key: encodeTarget(target), time, created_at, updated_at }))
       const payload = { records, daily: validateDailyImport(daily) }
+      if (env?.[SQL_DATABASE]) Object.assign(payload, { allowedDomains, ignoredTargets })
       if (onlyIfEmpty) payload.onlyIfEmpty = true
       const count = readNumber(await rpc('replace', payload))
       checkResponse(count === records.length)

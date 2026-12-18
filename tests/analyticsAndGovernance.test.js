@@ -370,8 +370,8 @@ test('DataBackup imports counter records and daily history, preserving an omitte
   for (const file of [
     { version: '2.1', items: counters, daily: dailyBucket, updatedAt: 20 },
     { counters, daily: dailyBucket },
-    { counters, daily: dailyBucket, allowedDomains: ['https://example.com'] },
-    { counters, daily: dailyBucket, allowedDomains: [] }
+    { counters, daily: dailyBucket, allowedDomains: ['https://example.com'], ignoredTargets: ['/draft/*'] },
+    { counters, daily: dailyBucket, allowedDomains: [], ignoredTargets: [] }
   ]) {
     const priorRequests = requests.length
     selectBackupFile(state, JSON.stringify(file))
@@ -387,6 +387,7 @@ test('DataBackup imports counter records and daily history, preserving an omitte
     assert.deepEqual(data.daily, dailyBucket)
     assert.equal(Object.hasOwn(data, 'allowedDomains'), Object.hasOwn(file, 'allowedDomains'))
     assert.deepEqual(data.allowedDomains, file.allowedDomains)
+    assert.deepEqual(data.ignoredTargets, file.ignoredTargets)
     assert.equal(state.showImportModal.value, false)
   }
 })
@@ -396,7 +397,8 @@ test('DataBackup leaves confirmation closed for malformed or unrecognized files'
   for (const contents of [
     '{', 'null', '{}', '{"unrecognized":{}}', '{"version":"2.1","items":[]}',
     '{"version":"2.1","items":{},"daily":[]}', '{"version":"unknown","items":{}}',
-    '{"counters":null,"allowedDomains":[]}', '{"counters":{},"allowedDomains":"example.com"}'
+    '{"counters":null,"allowedDomains":[]}', '{"counters":{},"allowedDomains":"example.com"}',
+    '{"counters":{},"ignoredTargets":42}'
   ]) {
     selectBackupFile(state, contents)
     assert.equal(state.showImportModal.value, false, contents)
