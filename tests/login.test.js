@@ -16,6 +16,7 @@ function setupComponent(filename, { savedToken = '', search = '', nativeCredenti
   const source = readFileSync(new URL(`../src/${filename}`, import.meta.url), 'utf8')
   const compiled = compileScript(parse(source).descriptor, { id: filename }).content
     .replace(/^import .*$/gm, '')
+    .replaceAll('import.meta.env.MODE', '"test"')
     .replace('export default', 'return')
   const mounted = [], unmounted = [], emitted = [], timers = new Map(), timeouts = []
   const pageTarget = new EventTarget()
