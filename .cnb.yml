@@ -1,3 +1,16 @@
+$:
+  tag_push:
+    - name: 发布 Open Kounter 容器镜像
+      docker:
+        image: node:22
+      services:
+        - docker
+      stages:
+        - name: 运行回归测试
+          script: npm ci && npm test
+        - name: 构建并推送 AMD64 和 ARM64 镜像
+          script: node scripts/publish-image.mjs
+
 main:
   web_trigger_deploy_makers:
     - name: "部署到 EdgeOne Makers"
